@@ -1,0 +1,548 @@
+"""Project storage and tools, served inside the retained Kali container."""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import socket
+import socketserver
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from uuid import UUID, uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lab_maintenance
+from kali_project_home import manage
+from lab_network import CHECKS, connectivity, hostname, named_hosts
+
+HOME_DIR = Path("/home/kali")
+STATE = HOME_DIR / ".jarvis-hermes"
+RECORDS = STATE / "projects"
+NAMESPACE = "c79152c1-2874-4926-a560-e6fe28afd610"
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+MAX_FILE = 256 * 1024
+FILE_COMMANDS = ("wc", "sha256sum", "head", "tail", "sort")
+
+
+def valid_name(raw):
+    if not isinstance(raw, str) or any(
+        c in "/\\" or unicodedata.category(c).startswith("C") for c in raw
+    ):
+        raise ValueError("Enter a folder name without slashes or control characters.")
+    name = " ".join(unicodedata.normalize("NFC", raw).split())
+    if (
+        not name
+        or name.startswith(".")
+        or name.endswith(".")
+        or len(name.encode()) > 180
+    ):
+        raise ValueError(
+            "Use a name up to 180 bytes without a leading or trailing dot."
+        )
+    return name
+
+
+def store(path, record):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(record, stream, ensure_ascii=False)
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+
+
+def create(project, raw):
+    name = valid_name(raw)
+    path = RECORDS / (project + ".json")
+    if (RECORDS / (project + ".deleted")).exists():
+        raise FileExistsError("This project has been deleted. Start a new project.")
+    if path.exists():
+        record = json.loads(path.read_text())
+        if record["name"] != name:
+            raise ValueError("This request was already used for another project.")
+        return record
+    reservation = HOME_DIR / ".jarvis-projects" / (NAMESPACE + "." + project)
+    if os.path.lexists(HOME_DIR / name) and not reservation.is_symlink():
+        raise FileExistsError(
+            "That folder name is already in use. Choose a different project name."
+        )
+    folder = manage(HOME_DIR, "create", NAMESPACE, project, name, project[:8])
+    record = {"id": project, "name": name, "folder": folder, "created_at": time.time()}
+    store(path, record)
+    return record
+
+
+def employees():
+    ledger = STATE / "employees.json"
+    return json.loads(ledger.read_text()) if ledger.exists() else []
+
+
+def hire_employee(req):
+    name = req.get("name")
+    role = req.get("role")
+    if not isinstance(name, str) or not re.fullmatch(
+        r"[^\W_][\w '’\-]{0,23}", name, re.UNICODE
+    ):
+        raise ValueError("Use a short employee name of up to 24 characters.")
+    name = name.strip()
+    if not isinstance(role, str) or not role.strip() or len(role) > 600:
+        raise ValueError("Describe the employee’s role in 1 to 600 characters.")
+    role = " ".join(role.split())
+    roster = employees()
+    for employee in roster:
+        if employee["name"].casefold() == name.casefold():
+            return {"employee": employee, "created": False}
+    employee = {
+        "id": str(uuid4()),
+        "name": name,
+        "role": role,
+        "hired_at": time.time(),
+        "hired_by_session": req["conversation"],
+    }
+    roster.append(employee)
+    store(STATE / "employees.json", roster)
+    return {"employee": employee, "created": True}
+
+
+def systems_assignments(project):
+    path = RECORDS / (project + ".systems")
+    data = (
+        json.loads(path.read_text())
+        if path.exists()
+        else {"prepared": {}, "workers": {}}
+    )
+    return path, data
+
+
+def assignment_digest(conversation, goal):
+    return hashlib.sha256((conversation + "\0" + goal).encode()).hexdigest()
+
+
+def bind_systems(project, req):
+    """Bind the goal JARVIS prepared when Hermes reports the actual new child."""
+    path, assignments = systems_assignments(project)
+    worker = req["worker_session"]
+    parent = req["conversation"]
+    if not worker or worker == parent:
+        return False
+    if worker in assignments["workers"]:
+        return assignments["workers"][worker] == parent
+    digest = assignment_digest(parent, req["goal"])
+    count = assignments["prepared"].get(digest, 0)
+    if not count:
+        return False
+    if count == 1:
+        del assignments["prepared"][digest]
+    else:
+        assignments["prepared"][digest] = count - 1
+    assignments["workers"][worker] = parent
+    store(path, assignments)
+    return True
+
+
+def lab_uid(project, req):
+    worker = req.get("worker_session")
+    parent = req.get("conversation")
+    if worker and parent and worker != parent:
+        _, assignments = systems_assignments(project)
+        if assignments["workers"].get(worker) == parent:
+            return 0
+    return 1000
+
+
+def share_with_project_group(fd, mode):
+    # The process runs as root. Project coworkers use the shared lab group.
+    os.fchown(fd, -1, 1000)
+    os.fchmod(fd, mode)
+
+
+@contextlib.contextmanager
+def directory(base, relative):
+    parts = str(relative).split("/")
+    if (
+        any(p == ".." for p in parts)
+        or str(relative).startswith("/")
+        or "\0" in str(relative)
+    ):
+        raise ValueError("Choose a path inside this project.")
+    fd = os.open(base, DIR_FLAGS)
+    try:
+        for part in parts:
+            if part in ("", "."):
+                continue
+            child = os.open(part, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def regular_project_file(directory_fd, name):
+    # Pin the inode and check it before opening it for I/O as the worker.
+    reference = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory_fd)
+    try:
+        info = os.fstat(reference)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
+            raise ValueError("Choose a regular project file up to 256 KiB.")
+        if os.geteuid() == 0 and info.st_nlink != 1:
+            raise ValueError(
+                "Root file reads require a project file with a single link."
+            )
+        with open(f"/proc/self/fd/{reference}", "rb") as stream:
+            yield stream
+    finally:
+        os.close(reference)
+
+
+def project_tool(record, req):
+    base = HOME_DIR / record["folder"]
+    os.chdir(base)
+    action, path = req["action"], req.get("path") or "."
+    if action == "info":
+        # Docker supplies the container name. The kernel hostname can differ.
+        return {
+            "container": os.environ["JARVIS_PROJECT_CONTAINER"],
+            "hostname": socket.gethostname(),
+            "shared_container": True,
+            "workspace": str(base),
+        }
+    if (
+        not isinstance(path, str)
+        or len(path) > 1024
+        or path.startswith("/")
+        or ".." in path.split("/")
+    ):
+        raise ValueError("Choose a path inside this project.")
+    if action == "list":
+        with directory(base, path) as fd:
+            entries = sorted(os.listdir(fd))
+            return {"entries": entries[:300], "total": len(entries)}
+    if action == "command":
+        cmd = req.get("command")
+        if cmd in CHECKS:
+            return connectivity(cmd, req.get("target"))
+        if cmd in ("pwd", "id", "whoami", "uname", "date"):
+            args = {
+                "pwd": ["/usr/bin/pwd"],
+                "id": ["/usr/bin/id"],
+                "whoami": ["/usr/bin/whoami"],
+                "uname": ["/usr/bin/uname", "-a"],
+                "date": ["/usr/bin/date", "-u"],
+            }[cmd]
+            result = subprocess.run(args, capture_output=True, timeout=8)
+            return {
+                "output": result.stdout.decode(errors="replace"),
+                "exit_code": result.returncode,
+            }
+        if cmd == "ls":
+            with directory(base, path) as fd:
+                result = subprocess.run(
+                    ["/usr/bin/ls", "-la", "--", "/proc/self/fd/" + str(fd) + "/"],
+                    pass_fds=(fd,),
+                    capture_output=True,
+                    timeout=8,
+                )
+                return {
+                    "output": result.stdout[:16000].decode(errors="replace"),
+                    "exit_code": result.returncode,
+                }
+        diagnostics = {
+            "df -h": ["/usr/bin/df", "-h"],
+            "curl --version": ["/usr/bin/curl", "--version"],
+            "python3 --version": ["/usr/bin/python3", "--version"],
+            "free -h": ["/usr/bin/free", "-h"],
+            "hostname": ["/usr/bin/hostname"],
+            "dpkg-query -W curl": [
+                "/usr/bin/dpkg-query", "-W", "curl"
+            ],
+        }
+        if cmd in diagnostics:
+            result = subprocess.run(
+                diagnostics[cmd],
+                capture_output=True,
+                timeout=15,
+            )
+            return {
+                "output": result.stdout[:16000].decode(errors="replace"),
+                "stderr": result.stderr[:16000].decode(errors="replace"),
+                "exit_code": result.returncode,
+            }
+        if cmd not in FILE_COMMANDS:
+            raise ValueError(
+                "Unsupported project command. Use the info action for container identity."
+            )
+    name = os.path.basename(path)
+    if name in ("", ".", ".."):
+        raise ValueError("Choose a project file or directory name.")
+    with directory(base, os.path.dirname(path)) as fd:
+        if action == "mkdir":
+            os.mkdir(name, 0o700, dir_fd=fd)
+            if os.geteuid() == 0:
+                child = os.open(name, DIR_FLAGS, dir_fd=fd)
+                try:
+                    share_with_project_group(child, 0o770)
+                finally:
+                    os.close(child)
+            return {"created": path}
+        if action == "write":
+            content = req.get("text")
+            if not isinstance(content, str) or len(content.encode()) > MAX_FILE:
+                raise ValueError("Text files can contain up to 256 KiB.")
+            tmp = ".jarvis-write-" + uuid4().hex
+            writer = os.open(
+                tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd
+            )
+            try:
+                with os.fdopen(writer, "wb") as stream:
+                    if os.geteuid() == 0:
+                        share_with_project_group(stream.fileno(), 0o660)
+                    stream.write(content.encode())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            finally:
+                try:
+                    os.unlink(tmp, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+            return {"path": path, "bytes": len(content.encode())}
+        with regular_project_file(fd, name) as stream:
+            if action == "read":
+                return {"path": path, "text": stream.read(MAX_FILE).decode("utf-8")}
+            if action == "command":
+                result = subprocess.run(
+                    ["/usr/bin/" + cmd],
+                    stdin=stream,
+                    capture_output=True,
+                    timeout=8,
+                )
+                return {
+                    "exit_code": result.returncode,
+                    "output": result.stdout[:16000].decode(errors="replace"),
+                }
+    raise ValueError("Unknown workspace action.")
+
+
+def dispatch(surface, req):
+    action = req["action"]
+    with (STATE / "lock").open("r+") as lock:
+        fcntl.flock(
+            lock,
+            fcntl.LOCK_EX
+            if (
+                surface == "control"
+                and action in ("create", "delete", "remember_hosts")
+            )
+            or (
+                surface == "work"
+                and action in ("team_hire", "maintenance_ticket", "bind_systems")
+            )
+            else fcntl.LOCK_SH,
+        )
+        if action == "team_list":
+            return employees()
+        if surface == "work" and action == "team_hire":
+            return hire_employee(req)
+        if surface == "control" and action == "projects":
+            return sorted(
+                (json.loads(p.read_text()) for p in RECORDS.glob("*.json")),
+                key=lambda r: r["created_at"],
+                reverse=True,
+            )
+        project = str(UUID(req["project"]))
+        path = RECORDS / (project + ".json")
+        journal = RECORDS / (project + ".jsonl")
+        destinations = RECORDS / (project + ".hosts")
+        if surface == "control" and action == "create":
+            return create(project, req.get("name"))
+        if surface == "control" and action == "delete":
+            lab_maintenance.remove(project)
+            (RECORDS / (project + ".deleted")).touch(mode=0o600)
+            manage(HOME_DIR, "remove", NAMESPACE, project)
+            path.unlink(missing_ok=True)
+            journal.unlink(missing_ok=True)
+            destinations.unlink(missing_ok=True)
+            (RECORDS / (project + ".systems")).unlink(missing_ok=True)
+            return {"deleted": project}
+        record = json.loads(path.read_text())
+        if surface == "control":
+            if action == "check_removable":
+                lab_maintenance.check_removable(project)
+                return {}
+            if action == "project":
+                return record
+            if action == "remember_hosts":
+                hosts = named_hosts(req["text"])
+                if not hosts:
+                    return {}
+                known = (
+                    json.loads(destinations.read_text())
+                    if destinations.exists()
+                    else {}
+                )
+                sid = req["conversation"]
+                known[sid] = list(dict.fromkeys(hosts + known.get(sid, [])))[:32]
+                store(destinations, known)
+                return {}
+            if action == "activity":
+                if not journal.exists():
+                    return []
+                with journal.open("rb") as f:
+                    f.seek(max(0, journal.stat().st_size - 256 * 1024))
+                    if f.tell():
+                        f.readline()
+                    return lab_maintenance.live_output(
+                        project, [json.loads(line) for line in f.readlines()[-60:]]
+                    )
+            raise ValueError("Unknown project operation.")
+        if action == "maintenance_ticket":
+            eligible = any(
+                person["id"] == req["employee"]
+                and person["name"].casefold() == "systems"
+                for person in employees()
+            )
+            if not eligible:
+                raise ValueError(
+                    "Container package maintenance is assigned to Systems."
+                )
+            ticket = lab_maintenance.issue(
+                project, req["conversation"], req["employee"]
+            )
+            # A gateway rolling forward can still present its older, APT-only request.
+            goal = req.get("goal")
+            if goal:
+                if not goal.startswith(f"[{UUID(req['employee']).hex[:16]}] "):
+                    raise ValueError(
+                        "The assignment must identify the standing Systems employee."
+                    )
+                ledger, assignments = systems_assignments(project)
+                digest = assignment_digest(req["conversation"], goal)
+                assignments["prepared"][digest] = (
+                    assignments["prepared"].get(digest, 0) + 1
+                )
+                store(ledger, assignments)
+            return {"assignment": ticket}
+        if action == "bind_systems":
+            return {"bound": bind_systems(project, req)}
+        if action in ("maintenance_start", "maintenance_status"):
+            return lab_maintenance.request(
+                project,
+                req["conversation"],
+                req.get("worker_session"),
+                req["assignment"],
+                start=action == "maintenance_start",
+            )
+        if action not in ("info", "read", "write", "list", "mkdir", "command"):
+            raise ValueError("Unknown workspace tool.")
+        network_check = action == "command" and req.get("command") in CHECKS
+        if network_check:
+            target = hostname(req.get("target"))
+            known = (
+                json.loads(destinations.read_text()) if destinations.exists() else {}
+            )
+            if target not in known.get(req.get("conversation"), []):
+                raise ValueError(
+                    "Use a host named by the owner in this project conversation."
+                )
+        with journal.open("a") as trace:
+            uid = lab_uid(project, req)
+            os.setgroups([])
+            os.setgid(uid)
+            os.setuid(uid)
+            try:
+                result = project_tool(record, req)
+            except Exception as exc:
+                result = {"error": str(exc)}
+            entry = {
+                "time": time.time(),
+                "uid": os.geteuid(),
+                "gid": os.getegid(),
+                "action": action,
+                "path": req.get("path") or ".",
+                "command": req.get("command") if action == "command" else None,
+            }
+            if network_check:
+                entry["target"] = target
+                if "argv" in result:
+                    entry["argv"] = result["argv"]
+            if action == "command":
+                entry["exit_code"] = result.get("exit_code")
+            if req.get("worker_session"):
+                entry["worker_session"] = req["worker_session"]
+            entry["result"] = str(
+                result.get("output")
+                or result.get("error")
+                or {k: v for k, v in result.items() if k != "text"}
+            )[:1600]
+            fcntl.flock(trace, fcntl.LOCK_EX)
+            trace.write(json.dumps(entry) + "\n")
+            trace.flush()
+            return result
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            self.request.settimeout(15)
+            raw = self.rfile.readline(1024 * 1024)
+            if not raw.endswith(b"\n"):
+                raise ValueError("Invalid request size.")
+            result = {
+                "ok": True,
+                "data": dispatch(self.server.surface, json.loads(raw)),
+            }
+        except FileExistsError as exc:
+            result = {"ok": False, "status": 409, "error": str(exc)}
+        except FileNotFoundError:
+            result = {"ok": False, "status": 404, "error": "Project or path not found."}
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            subprocess.SubprocessError,
+        ) as exc:
+            result = {"ok": False, "status": 400, "error": str(exc)}
+        self.wfile.write(json.dumps(result).encode() + b"\n")
+
+
+class Server(socketserver.ForkingMixIn, socketserver.UnixStreamServer):
+    max_children = 16
+
+
+def main():
+    STATE.mkdir(mode=0o711, exist_ok=True)
+    service_lock = (STATE / "service.lock").open("a")
+    fcntl.flock(service_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    RECORDS.mkdir(mode=0o700, exist_ok=True)
+    (STATE / "lock").touch(mode=0o600, exist_ok=True)
+    with selectors.DefaultSelector() as selector, contextlib.ExitStack() as stack:
+        for surface in ("control", "work"):
+            parent = STATE / surface
+            parent.mkdir(mode=0o755, exist_ok=True)
+            endpoint = parent / "lab.sock"
+            endpoint.unlink(missing_ok=True)
+            server = stack.enter_context(Server(str(endpoint), Handler))
+            server.surface = surface
+            os.chown(endpoint, 0, 1000)
+            os.chmod(endpoint, 0o660)
+            selector.register(server, selectors.EVENT_READ)
+        while True:
+            for key, _ in selector.select(2):
+                key.fileobj._handle_request_noblock()
+            for key in selector.get_map().values():
+                key.fileobj.service_actions()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,142 +1,16 @@
-# J.A.R.V.I.S — Voice + HUD for Hermes Agent
+# JARVIS
 
-**Unfinished Phase 14 work remains paused.** See the [remaining work and handoff](docs/REMAINING_WORK.md). The separately authorized [particle core](docs/VISUAL_CORE.md) is live; the [Codex CEO demo](docs/CODEX_DEMO.md) uses cloud inference through the existing Hermes runtime while old objectives and local workers remain paused.
+JARVIS is the master orchestrator in Chat, General, and Projects. Hermes handles conversations, approvals, and delegation. JARVIS answers directly when it can, uses tools for deterministic work, and delegates when a task benefits from independent work or verification. [Master orchestrator system prompt](deploy/hermes.SOUL.md)
 
-The default HUD has **Chat**, **Projects**, and **General**. Chat handles brief
-conversations with Paperclip context. Projects are missions with their own local
-conversation, knowledge, worker assignments and schedules. Open a project to see
-its delegation tree, job states and brief results. Select a worker in the tree
-or open **General → Agents** to see their projects and cron jobs. General holds standing
-agent directions, shared research, system prompts and routines that continue
-across missions. The former Administrator conversation and its history now live
-in General chat. See [General and mission scopes](docs/GENERAL_WORKSPACE.md).
-See [two modes and project contexts](docs/TWO_MODES.md).
-The following demo notes describe the earlier single-input routing.
-Direct chat uses **Codex / gpt-6.1-sol**, through its existing Hermes session,
-separately from CEO tasks. Every reply must confirm that actual provider and
-model; local fallback is disabled. Real agent tool activity and errors open
-small floating panels automatically. Ordinary conversation opens no dashboard.
-To interact with Paperclip from that same input, write `@ceo` followed by your
-objective. Its agent panel opens automatically and follows the native task,
-published updates and result; other messages remain direct Codex chat.
-See [minimal AI view, startup, verification and rollback](docs/MINIMAL_AI.md).
-The previous [CSI operations workspace](docs/CSI_WINDOWS.md) remains available
-to operators at `/hud/?layout=operations`.
+Start the dashboard with `deploy/start.sh` and open <http://localhost:8765/hud/>. The Hermes profile and provider login live under `.runtime/hermes` and `.runtime/codex-shared`.
 
-## Local command-center deployment
+**Projects → New Project** asks for a name and opens a chat. Hermes and its delegated workers use the corresponding directory under `/home/kali` in the running `kali-cli-sandbox` container. The right-hand **Agents** drawer shows employee portraits and live status. In a project, the terminal button on each portrait opens that employee’s commands and output. Systems runs its project tools as the Kali container’s root user. Ask it to verify its identity with `id` or to update and upgrade the installed packages. Deleting a project erases its folder and conversations. **Chat** opens the direct conversation. **General** includes other conversations, shared knowledge, and schedules.
 
-This workspace adds a text-only Linux deployment using the existing FastAPI
-backend. Persistent tasks follow this path:
+The Compose deployment runs the dashboard and the Hermes gateway. A user service runs the project file service inside the existing Kali container. The Kali home volume is named `kali-cli-sandbox-home`. See [runtime and project storage](docs/RUNTIME_ISOLATION.md).
 
-`HUD → JARVIS FastAPI → Paperclip → Hermes → local Ollama`
+## Original voice client and demo
 
-The **CEO objective** mode assigns one objective to JARVIS-CEO. The CEO records
-its plan in Paperclip, performs simple work itself, or delegates a persistent
-child to the existing JARVIS-01 worker. Paperclip wakes the CEO to review signed
-execution evidence and consolidate the result. Future hires require human
-approval. See [CEO architecture, configuration and verification](docs/CEO_ORCHESTRATION.md).
-
-The verified CEO baseline is commit `a0f7fc7`. A subsequent local performance
-profile, `jarvis-hermes-aigoat24:3b`, is selected in the existing runtimes for
-the verified JAR-35/JAR-36 compatibility workflow. A clean native test measured 2.44× decode
-throughput; one real worker task took 80.089 seconds versus 352.719 seconds on
-the original profile. The worker comparison includes different batch/output
-settings and has documented prose limitations. Fresh JAR-35 passed the actual
-HUD self-execution test with verified inventory and no child tasks. JAR-36
-passed real JAR-37 worker execution, native CEO wake and a visible final
-report; refresh preserved both objectives and the roster stayed at two.
-A five-service restart preserved the complete task history; direct chat passed
-with its existing history preserved, and AIgoat was restored. See
-[measurements, profile selection and rollback](docs/OLLAMA_TUNING.md).
-CEO and worker have separate contexts but share the selected model's single
-inference slot; calls can queue. Twenty-four CPU threads accelerate one call
-and do not provide 24 concurrent agents.
-
-For simple inventory work, the CEO's actual read-tool choice records its
-self-work scope in Paperclip before the read. Delegation similarly records
-the chosen assignment scope before creating a child. These records identify
-runtime-derived scope separately from model-authored rationale; no separate
-planning-tool call or execution evidence is fabricated.
-
-Paperclip is the only task orchestrator and task database. Direct Hermes chat
-uses separate sessions. The accepted staffing/runtime extension reuses the
-Research worker and one human-approved Software employee. Research has scoped
-primary-source tools; Software executes through Hermes SSH in a private,
-non-root container with no host mounts or external route. Unrestricted host
-access and external actions are unavailable. Other roles remain reusable
-capability templates and require human approval before hiring.
-The explicitly authorized demo uses Codex cloud inference for direct chat and
-the CEO. Paused workers retain their local inference configuration. No voice
-subscription is configured.
-
-See [dynamic staffing](docs/DYNAMIC_AGENTS.md) and
-[runtime isolation, verification and rollback](docs/RUNTIME_ISOLATION.md).
-Phase 12 passed 213 regression tests and live JAR-41/JAR-42 runtime checks.
-The three-framework comparative report still requires factual review; verified
-execution provenance alone does not approve generated analysis. The
-[monitoring HUD](docs/MONITORING.md) adds employees, native dependencies,
-signed tool receipts, artifact downloads, execution logs, local resources and
-authenticated approval/cancellation/retry controls. Phase 14 complete multi-role
-objective acceptance remains in progress.
-See the [Phase 14 verification ledger](docs/PHASE14_VERIFICATION.md) for actual
-task IDs, failed attempts and remaining acceptance, and
-[local inference selection](docs/INFERENCE_SELECTION.md) for the current
-JARVIS-only 24-thread 7B profile, provenance and rollback. Earlier measured
-Mistral results above describe the preserved baseline rather than current
-Phase 14 acceptance.
-
-For the current Codex/minimal UI demo, use the overlay startup command in
-[MINIMAL_AI.md](docs/MINIMAL_AI.md). The following describes the original local
-baseline. With Docker/Compose installed and the existing `ollama` container running with
-`ministral-3:3b`, start from this directory:
-
-```sh
-./deploy/start.sh
-```
-
-Open http://localhost:8765/hud/ and unlock with `JARVIS_HUD_TOKEN` from
-`deploy/.env`. The default screen is direct Codex chat. In the operator layout,
-choose **CEO objective** and submit one objective. The CEO
-chooses direct work or a scoped assignment to the existing worker, and the HUD
-shows Paperclip's plan, hierarchy, progress and final result. **Persistent task**
-remains available to assign a task directly to **JARVIS-01**. Choose **Direct
-chat** for ordinary conversation in its separate session. Task history and
-results come from Paperclip and survive browser refresh and service restart.
-Paperclip's operator UI is http://localhost:3100; its generated login is in
-`.runtime/operator.json`.
-
-For remote access, use the SSH tunnel in [COMMAND_CENTER.md](docs/COMMAND_CENTER.md#access-from-another-computer).
-
-Configuration: `server/config/server.yaml`, `.runtime/hermes/config.yaml`,
-`.runtime/hermes-ceo/config.yaml`,
-and server-side `deploy/.env`. Secret-free templates are in `deploy/` and
-`server/config/`. Generated secrets and runtime data are excluded from Git.
-Fresh-install source defaults retain `jarvis-hermes:3b`; selecting an already
-installed copied profile is an explicit operator action through
-`deploy/select_ollama_profile.py`.
-
-```sh
-docker compose -f deploy/compose.yaml restart
-docker compose -f deploy/compose.yaml logs --tail=100 -f
-docker exec jarvis-hud /opt/venv/bin/python -m pytest -q -p no:cacheprovider /app/tests
-```
-
-See [deployment and live test commands](docs/COMMAND_CENTER.md) and
-[phase evidence, changes and fixes](docs/PHASES.md). The upstream voice/HUD
-documentation continues below; its optional capabilities are disabled in this
-local MVP configuration.
-
----
-
-A self-hosted, Iron-Man-style voice assistant and command center built on top of
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) (NousResearch's
-open-source autonomous agent). Talk to a *real* agent — one with persistent
-memory, terminal access, web search, file tools, and 80+ skills — through a
-glowing arc-reactor HUD in any browser on your LAN, or a push-to-talk client.
-
-**Everything runs on your own hardware.** The only cloud calls are your LLM
-provider (via Hermes) and ElevenLabs for the voice. Speech-to-text is fully
-local (Whisper on CPU).
+The following sections describe the standalone voice client and its audiovisual interface.
 
 ## Demo
 
@@ -289,4 +163,4 @@ MIT — see [LICENSE](LICENSE). Use it, fork it, build your own Jarvis.
 
 ## Local command-center deployment
 
-See [COMMAND_CENTER.md](docs/COMMAND_CENTER.md) for the Linux deployment, phase evidence, and integration work.
+See the [command center guide](docs/COMMAND_CENTER.md) for the Linux deployment and prompt activation.

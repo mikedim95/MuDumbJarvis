@@ -1,0 +1,287 @@
+"""Hermes tool bound to the calling native session's Kali project."""
+
+import json
+from contextlib import closing
+from pathlib import Path
+import re
+import socket
+import sqlite3
+from uuid import UUID
+
+PROJECT = re.compile(r"jarvis-project-([0-9a-f-]{36})(?:-chat-[0-9a-f-]{36})?$")
+
+
+def root_session(session_id, *, direct_worker=False):
+    from hermes_constants import get_hermes_home
+
+    visited = set()
+    with closing(
+        sqlite3.connect(
+            (Path(get_hermes_home()) / "state.db").as_uri() + "?mode=ro", uri=True
+        )
+    ) as db:
+        while session_id and session_id not in visited:
+            visited.add(session_id)
+            row = db.execute(
+                "SELECT parent_session_id, source FROM sessions WHERE id=?",
+                (session_id,),
+            ).fetchone()
+            if not row:
+                break
+            if direct_worker and (
+                (len(visited) == 1 and (row[1] != "subagent" or not row[0]))
+                or (len(visited) > 1 and row[0])
+            ):
+                raise ValueError(
+                    "Container maintenance requires a worker delegated directly by JARVIS."
+                )
+            if not row[0]:
+                return session_id, row[1]
+            session_id = row[0]
+    raise ValueError("The calling Hermes session could not be identified.")
+
+
+def lab(request):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(20)
+        sock.connect("/run/jarvis-lab/lab.sock")
+        sock.sendall(json.dumps(request).encode() + b"\n")
+        with sock.makefile("rb") as stream:
+            result = json.loads(stream.readline(2 * 1024 * 1024))
+    if not result["ok"]:
+        raise ValueError(result["error"])
+    return result["data"]
+
+
+def workspace(args, session_id=None, task_id=None, **kwargs):
+    try:
+        caller = session_id or task_id
+        root, _ = root_session(caller)
+        match = PROJECT.fullmatch(root)
+        if not match:
+            raise ValueError("Open a project to use its Kali workspace.")
+        action = args.get("action")
+        if action not in ("info", "list", "read", "write", "mkdir", "command"):
+            raise ValueError("Unknown workspace action.")
+        request = {"action": action}
+        if action != "info":
+            request.update(
+                (key, args[key])
+                for key in ("path", "text", "command", "target")
+                if key in args
+            )
+        request.update(project=str(UUID(match[1])), conversation=root)
+        if caller != root:
+            request["worker_session"] = caller
+        return json.dumps(lab(request), ensure_ascii=False)
+    except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
+        return json.dumps({"error": str(exc)})
+
+
+def team(args, session_id=None, task_id=None, **kwargs):
+    try:
+        caller = session_id or task_id
+        root, source = root_session(caller)
+        action = args.get("action")
+        if action == "list":
+            return json.dumps(
+                {"employees": lab({"action": "team_list"})}, ensure_ascii=False
+            )
+        if root != caller or source != "api_server":
+            raise ValueError(
+                "Only JARVIS can manage staffing in the operator’s conversation."
+            )
+        if action == "hire":
+            result = lab(
+                {
+                    "action": "team_hire",
+                    "name": args.get("name"),
+                    "role": args.get("role"),
+                    "conversation": root,
+                }
+            )
+        elif action == "prepare_assignment":
+            roster = lab({"action": "team_list"})
+            name = str(args.get("name") or "").strip().casefold()
+            employee = next(
+                (person for person in roster if person["name"].casefold() == name), None
+            )
+            if employee is None:
+                raise ValueError("That name is absent from the employee roster.")
+            task = str(args.get("task") or "").strip()
+            if not task:
+                raise ValueError("Describe the assignment.")
+            goal = f"[{UUID(employee['id']).hex[:16]}] {task}"
+            context = f"You are {employee['name']}, a standing JARVIS employee. Your role is {employee['role']}. Use kali_project for the current project lab. Report actual results."
+            project = PROJECT.fullmatch(root)
+            if project and name == "systems":
+                ticket = lab(
+                    {
+                        "action": "maintenance_ticket",
+                        "project": str(UUID(project[1])),
+                        "conversation": root,
+                        "employee": employee["id"],
+                        "goal": goal,
+                    }
+                )
+                context += (
+                    " Your project tools run as the Kali container root user. Use the id or whoami command to verify. "
+                    "For assigned OS package maintenance, call kali_maintenance with action=start "
+                    f"and assignment={ticket['assignment']}. That action runs APT as container root. "
+                    "If running, call status with the same assignment until it completes. "
+                    "Report the actual package counts and checks. Keep the assignment key internal."
+                )
+            result = {
+                "status": "prepared",
+                "tool": "delegate_task",
+                "arguments": {
+                    "tasks": [
+                        {
+                            "goal": goal,
+                            "context": context,
+                        }
+                    ]
+                },
+            }
+        else:
+            raise ValueError("Unknown team action.")
+        return json.dumps(result, ensure_ascii=False)
+    except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
+        return json.dumps({"error": str(exc)})
+
+
+def maintenance(args, session_id=None, task_id=None, **kwargs):
+    try:
+        caller = session_id or task_id
+        root, source = root_session(caller, direct_worker=True)
+        match = PROJECT.fullmatch(root)
+        if caller == root or not match or source != "api_server":
+            raise ValueError(
+                "Have JARVIS assign Systems the package upgrade through jarvis_team."
+            )
+        action = args.get("action")
+        if action not in ("start", "status"):
+            raise ValueError("Choose start or status.")
+        ticket = str(UUID(str(args.get("assignment") or "")))
+        result = lab(
+            {
+                "action": "maintenance_" + action,
+                "project": str(UUID(match[1])),
+                "conversation": root,
+                "worker_session": caller,
+                "assignment": ticket,
+            }
+        )
+        return json.dumps(result, ensure_ascii=False)
+    except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
+        return json.dumps({"error": str(exc)})
+
+
+def bind_delegated_worker(
+    parent_session_id=None,
+    child_session_id=None,
+    child_goal=None,
+    parent_subagent_id=None,
+    **kwargs,
+):
+    if parent_subagent_id or not child_session_id or not isinstance(child_goal, str):
+        return
+    project = PROJECT.fullmatch(parent_session_id or "")
+    if not project or not re.match(r"^\[[0-9a-f]{16}\] ", child_goal):
+        return
+    root, source = root_session(parent_session_id)
+    if root == parent_session_id and source == "api_server":
+        lab(
+            {
+                "action": "bind_systems",
+                "project": str(UUID(project[1])),
+                "conversation": root,
+                "worker_session": child_session_id,
+                "goal": child_goal,
+            }
+        )
+
+
+def register(ctx):
+    ctx.register_hook("subagent_start", bind_delegated_worker)
+    description = (
+        "Work with files in this conversation’s directory inside the Kali lab. "
+        "Use info to verify the Docker container name, hostname, shared-container status, and project folder. "
+        "Read, write or list files, make a directory, or run a local command. "
+        "For ping, traceroute or getent supply a single owner-named hostname or IP in target. Ping sends three packets. Paths are relative to the current project. For wc, head, tail, sort and sha256sum, supply the input file in path."
+    )
+    schema = {
+        "name": "kali_project",
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["info", "list", "read", "write", "mkdir", "command"],
+                },
+                "path": {"type": "string"},
+                "target": {
+                    "type": "string",
+                    "description": "Hostname or IP for a connectivity check",
+                },
+                "text": {"type": "string", "description": "Text to write"},
+                "command": {
+                    "type": "string",
+                    "description": "Allowed command to execute in the project workspace.",
+                },
+            },
+        },
+    }
+    ctx.register_tool(
+        name="kali_project", toolset="jarvis_lab", schema=schema, handler=workspace
+    )
+
+    staff_schema = {
+        "name": "jarvis_team",
+        "description": "List standing employees. JARVIS can hire a named employee for a recurring responsibility. To assign a standing employee, call prepare_assignment and pass its returned tasks unchanged to native delegate_task.",
+        "parameters": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "hire", "prepare_assignment"],
+                },
+                "name": {"type": "string", "description": "Employee name"},
+                "role": {
+                    "type": "string",
+                    "description": "Responsibilities of a new employee",
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Self-contained work for a named employee",
+                },
+            },
+        },
+    }
+    ctx.register_tool(
+        name="jarvis_team", toolset="jarvis_lab", schema=staff_schema, handler=team
+    )
+
+    ctx.register_tool(
+        name="kali_maintenance",
+        toolset="jarvis_lab",
+        handler=maintenance,
+        schema={
+            "name": "kali_maintenance",
+            "description": "Systems' elevated container OS maintenance. Start refreshes the configured signed APT indexes, upgrades installed packages and verifies APT, dpkg and pending upgrades. Status returns the same job and recent native output. Use the assignment delegated by JARVIS.",
+            "parameters": {
+                "type": "object",
+                "required": ["action", "assignment"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["start", "status"]},
+                    "assignment": {
+                        "type": "string",
+                        "description": "Systems maintenance assignment from delegation context",
+                    },
+                },
+            },
+        },
+    )

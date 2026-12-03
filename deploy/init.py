@@ -1,44 +1,102 @@
-"""Create local defaults once; never overwrite existing settings or secrets."""
+"""Set up the operator's native Hermes gateway without replacing its sessions or login."""
+
+import argparse
+import fcntl
+import hashlib
+import os
 from pathlib import Path
 import secrets
-import shutil
 import subprocess
+import tempfile
 
-root = Path(__file__).resolve().parents[1]
-config = root / 'server/config/server.yaml'
-if not config.exists():
-    shutil.copyfile(root / 'server/config/server.local.example.yaml', config)
-(root / 'server/logs').mkdir(exist_ok=True)
-hermes = root / '.runtime/hermes'
-hermes.mkdir(parents=True, exist_ok=True)
-if not (hermes / 'config.yaml').exists():
-    shutil.copyfile(root / 'deploy/hermes.config.example.yaml', hermes / 'config.yaml')
-if not (hermes / 'SOUL.md').exists():
-    shutil.copyfile(root / 'deploy/hermes.SOUL.md', hermes / 'SOUL.md')
-env = root / 'deploy/.env'
-if not env.exists():
-    with env.open('x', opener=lambda path, flags: __import__('os').open(path, flags, 0o600)) as stream:
-        stream.write(f'JARVIS_HUD_TOKEN={secrets.token_urlsafe(32)}\n')
-        stream.write(f'API_SERVER_KEY={secrets.token_urlsafe(40)}\n')
-current = env.read_text()
-with env.open('a') as stream:
-    for name in ('BETTER_AUTH_SECRET', 'PAPERCLIP_TOOL_ACTION_SIGNING_SECRET', 'PAPERCLIP_SECRETS_MASTER_KEY', 'PAPERCLIP_AGENT_JWT_SECRET', 'API_SERVER_CEO_KEY', 'JARVIS_EXECUTION_PROOF_KEY'):
-        if not any(line.startswith(name + '=') for line in current.splitlines()):
-            stream.write(f'{name}={secrets.token_hex(32)}\n')
-ceo = root / '.runtime/hermes-ceo'
-ceo.mkdir(parents=True, exist_ok=True)
-if not (ceo / 'config.yaml').exists():
-    shutil.copyfile(root / 'deploy/hermes.ceo.config.example.yaml', ceo / 'config.yaml')
-if not (ceo / 'SOUL.md').exists():
-    shutil.copyfile(root / 'deploy/CEO_POLICY.md', ceo / 'SOUL.md')
-(root / '.runtime/paperclip').mkdir(parents=True, exist_ok=True)
-tls = root / '.runtime/tls'
-tls.mkdir(exist_ok=True)
-if not (tls / 'hermes.crt').exists():
-    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-        '-days', '3650', '-subj', '/CN=jarvis-hermes-internal',
-        '-addext', 'subjectAltName=DNS:hermes-tls',
-        '-keyout', str(tls / 'hermes.key'), '-out', str(tls / 'hermes.crt')],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    (tls / 'hermes.key').chmod(0o600)
-print('Local config is ready; secrets remain in deploy/.env.')
+import yaml
+
+HERE = Path(__file__).resolve().parent
+RUNTIME = HERE.parent / ".runtime"
+PROFILE = RUNTIME / "hermes"
+
+
+def replace(path, content):
+    if path.exists() and path.read_text() == content:
+        return
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(content)
+    os.replace(temporary, path)
+
+
+def install_prompt(*, refresh_sessions=False):
+    receipt = RUNTIME / "jarvis-prompt.sha256"
+    target = PROFILE / "SOUL.md"
+    with (RUNTIME / "jarvis-prompt.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        policy = (HERE / "hermes.SOUL.md").read_text()
+        if not target.exists() or target.read_text() != policy:
+            # Keep activation pending if startup or the gateway refresh is interrupted.
+            replace(receipt, "")
+            replace(target, policy)
+        if not refresh_sessions:
+            return
+        digest = hashlib.sha256(policy.encode()).hexdigest() + "\n"
+        if receipt.exists() and receipt.read_text() == digest:
+            return
+        subprocess.run(
+            ["docker", "compose", "exec", "-T", "--user", "1000:1000", "hermes",
+             "/opt/hermes/.venv/bin/hermes", "sessions", "refresh-prompts", "--json"],
+            cwd=HERE, check=True,
+        )
+        replace(receipt, digest)
+
+
+def main():
+    logs = HERE.parent / "server/logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    server_config = HERE.parent / "server/config/server.yaml"
+    if not server_config.exists():
+        replace(
+            server_config,
+            server_config.with_name("server.local.example.yaml").read_text(),
+        )
+    PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (RUNTIME / "codex-shared").mkdir(mode=0o700, exist_ok=True)
+    env_file = HERE / ".env"
+    env = (
+        dict(
+            line.split("=", 1)
+            for line in env_file.read_text().splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        if env_file.exists()
+        else {}
+    )
+    replace(
+        env_file,
+        "".join(
+            f"{k}={env.get(k) or secrets.token_urlsafe(42)}\n"
+            for k in ("JARVIS_HUD_TOKEN", "API_SERVER_KEY")
+        ),
+    )
+    template = yaml.safe_load((HERE / "hermes.config.example.yaml").read_text())
+    path = PROFILE / "config.yaml"
+    config = yaml.safe_load(path.read_text()) if path.exists() else template
+    for key in ("plugins", "platform_toolsets", "delegation"):
+        config[key] = template[key]
+    agent = config.setdefault("agent", {})
+    agent["disabled_toolsets"] = [
+        k for k in agent.get("disabled_toolsets", []) if k != "delegation"
+    ]
+    config.setdefault("gateway", {}).setdefault("api_server", {})[
+        "max_concurrent_runs"
+    ] = 4
+    replace(path, yaml.safe_dump(config, sort_keys=False, allow_unicode=True))
+    install_prompt()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--refresh-prompt", action="store_true",
+                        help="Apply the JARVIS policy to new and continuing Hermes sessions.")
+    if parser.parse_args().refresh_prompt:
+        install_prompt(refresh_sessions=True)
+    else:
+        main()

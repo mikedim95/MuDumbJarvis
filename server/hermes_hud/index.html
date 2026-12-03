@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JARVIS</title><link rel="stylesheet" href="workspace.css"><link rel="stylesheet" href="agent-roster.css"><link rel="stylesheet" href="workspace-panels.css"><script defer src="workspace-panels.js"></script><script defer src="workspace.js"></script><script defer src="employee-drawer.js"></script></head>
+<body class="ai-minimal" data-workspace="true">
+<header><strong>JARVIS</strong><nav aria-label="Workspaces"><button id="directModeBtn" type="button">Chat</button><button id="generalModeBtn" type="button">General</button><button id="projectsModeBtn" type="button">Projects</button></nav></header>
+<main id="center">
+    <div id="workspaceControls" aria-label="Side panels">
+      <button id="generalSidebarToggle" class="rail-toggle" aria-controls="generalNav" aria-expanded="true" aria-label="Hide conversations sidebar" title="Hide conversations sidebar" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="rail-shade" d="M4 5h4v14H4z"/></svg></button>
+      <h2 id="workspaceScopeTitle" tabindex="-1"></h2>
+      <button id="agentsSidebarToggle" class="rail-toggle" aria-controls="agentsRail" aria-expanded="true" aria-label="Hide agents sidebar" title="Hide agents sidebar" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/><path class="rail-shade" d="M16 5h4v14h-4z"/></svg></button>
+    </div>
+    <div id="workspaceBackdrop" hidden></div>
+<aside id="generalNav" aria-label="Workspace sidebar" hidden>
+<button id="labActivityBtn" hidden>Lab activity</button>
+<div class="rail-heading"><h2>Conversations</h2><button id="newConversation" title="New conversation" aria-label="New conversation">＋</button></div><div id="threads"></div>
+<button id="knowledgeBtn">Knowledge</button> <button id="schedulesBtn">Schedules</button></aside>
+<div id="workspaceMain">
+<section id="projectBrowser" hidden><div class="heading"><h1>Projects</h1><button class="primary" id="newProjectBtn">New Project</button></div><p role="status" id="projectListStatus"></p><ul id="projectList"></ul></section>
+<section id="workspace" hidden>
+<div id="chat"><div class="chat-heading"><button id="projectBackBtn" hidden>← Projects</button><div id="projectFolder"></div></div>
+<div id="administratorFeed" role="log" aria-label="Conversation" aria-live="polite"></div>
+<form id="administratorForm"><p id="administratorStatus" role="status"></p><div class="composer"><textarea id="administratorInput" rows="2" maxlength="20000" aria-label="Message" placeholder="Message JARVIS…"></textarea><button class="primary" id="administratorSend" type="submit">Send</button></div>
+<div id="runActions" hidden><button id="stopRun" type="button">Stop</button><span id="approval" hidden><button id="allow" type="button">Approve once</button><button id="deny" type="button">Deny</button></span></div></form></div></section>
+</div>
+    <aside id="agentsRail" aria-label="Agents sidebar">
+    <section id="agentsPanel" aria-labelledby="agentsHeading">
+      <div class="agents-heading">
+        <h2 id="agentsHeading" tabindex="-1">Agents</h2>
+        <p id="agentsActivitySummary" aria-live="polite"></p>
+      </div>
+      <p id="agentsNotice" role="status"></p>
+      <div id="agentsMap" role="group" aria-label="Agent roster"></div>
+      <section id="agentDetails" aria-labelledby="agentDetailsHeading" hidden></section>
+    </section>
+    </aside>
+<p id="notice" role="alert"></p></main>
+<dialog id="newProjectDialog" aria-labelledby="newProjectHeading"><form id="newProjectForm"><h2 id="newProjectHeading">New project</h2><label for="newProjectName">Project name</label><input id="newProjectName" required maxlength="180" autocomplete="off"><p>Used as the folder name under <code>/home/kali/</code> in the Kali lab.</p><p id="newProjectError" role="alert"></p><div class="actions"><button type="button" id="cancelNewProject">Cancel</button><button class="primary" id="createProjectBtn">Create project</button></div></form></dialog>
+<dialog id="confirmDelete" aria-labelledby="deleteHeading"><h2 id="deleteHeading">Delete project?</h2><p id="deleteMessage"></p><div class="actions"><button id="cancelDelete">Cancel</button><button id="deleteProject">Delete project</button></div></dialog>
+<dialog id="details" aria-labelledby="detailHeading"><div class="heading"><h2 id="detailHeading"></h2><button id="closeDetails">Close</button></div><div id="detailBody"></div></dialog>
+<dialog id="unlock" aria-labelledby="unlockTitle"><form id="unlockForm"><h2 id="unlockTitle">Unlock JARVIS</h2><label for="pinInput">Access token</label><input id="pinInput" type="password" required autocomplete="current-password"><p id="unlockError" role="alert"></p><button class="primary" id="pinBtn">Unlock</button></form></dialog>
+</body></html>
