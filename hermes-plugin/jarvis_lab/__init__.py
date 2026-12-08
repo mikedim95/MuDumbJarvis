@@ -41,7 +41,193 @@ def root_session(session_id, *, direct_worker=False):
     raise ValueError("The calling Hermes session could not be identified.")
 
 
+AUDIT_DB = Path("/opt/data/jarvis-audit/executions.sqlite3")
+
+AUDITED_ACTIONS = {
+    "admin",
+    "maintenance_start",
+    "maintenance_status",
+    "maintenance_ticket",
+    "bind_systems",
+}
+
+
+def _audit_connection():
+    import os
+
+    AUDIT_DB.parent.mkdir(
+        mode=0o700, parents=True, exist_ok=True
+    )
+
+    try:
+        fd = os.open(
+            AUDIT_DB,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o600,
+        )
+        os.close(fd)
+    except FileExistsError:
+        pass
+
+    db = sqlite3.connect(AUDIT_DB, timeout=10)
+
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS executions (
+                request_id TEXT PRIMARY KEY,
+                project TEXT,
+                conversation TEXT,
+                worker_session TEXT,
+                action TEXT NOT NULL,
+                command_sha256 TEXT,
+                state TEXT NOT NULL,
+                started_at REAL NOT NULL,
+                finished_at REAL,
+                duration_ms REAL,
+                execution_id TEXT,
+                uid INTEGER,
+                exit_code INTEGER,
+                execution_duration_ms REAL,
+                response_sha256 TEXT,
+                error_type TEXT
+            )
+        """)
+        db.commit()
+        return db
+    except Exception:
+        db.close()
+        raise
+
+
+def _audit_hash(value):
+    import hashlib
+
+    encoded = json.dumps(
+        value, sort_keys=True, ensure_ascii=False
+    ).encode()
+
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _audit_begin(request):
+    import time
+    from uuid import uuid4
+
+    request_id = str(uuid4())
+
+    command = request.get("command")
+
+    with closing(_audit_connection()) as db, db:
+        db.execute("""
+            INSERT INTO executions (
+                request_id, project, conversation,
+                worker_session, action, command_sha256,
+                state, started_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            request_id,
+            request.get("project"),
+            request.get("conversation"),
+            request.get("worker_session"),
+            request["action"],
+            _audit_hash(command) if command is not None else None,
+            "pending",
+            time.time(),
+        ))
+
+    return request_id
+
+
+def _audit_finish(request_id, state, elapsed,
+                  result=None, error_type=None):
+    import time
+
+    receipt = result if isinstance(result, dict) else {}
+
+    with closing(_audit_connection()) as db, db:
+        db.execute("""
+            UPDATE executions SET
+                state = ?,
+                finished_at = ?,
+                duration_ms = ?,
+                execution_id = ?,
+                uid = ?,
+                exit_code = ?,
+                execution_duration_ms = ?,
+                response_sha256 = ?,
+                error_type = ?
+            WHERE request_id = ?
+        """, (
+            state,
+            time.time(),
+            round(elapsed * 1000, 3),
+            receipt.get("execution_id"),
+            receipt.get("uid"),
+            receipt.get("exit_code"),
+            receipt.get("duration_ms"),
+            _audit_hash(result) if result is not None else None,
+            error_type,
+            request_id,
+        ))
+
+
 def lab(request):
+    import time
+
+    if request.get("action") not in AUDITED_ACTIONS:
+        return _lab_exchange(request)
+
+    # Fail closed if the request cannot first be recorded.
+    request_id = _audit_begin(request)
+    started = time.monotonic()
+
+    try:
+        result = _lab_exchange(request)
+
+    except Exception as exc:
+        denied = (
+            isinstance(exc, ValueError)
+            and str(exc) ==
+            "Administrative execution requires an assigned Systems worker."
+        )
+
+        state = "denied" if denied else "error_or_unknown"
+
+        try:
+            _audit_finish(
+                request_id,
+                state,
+                time.monotonic() - started,
+                error_type=type(exc).__name__,
+            )
+        except Exception as audit_error:
+            raise OSError(
+                "Audit completion failed; execution outcome uncertain. "
+                "Do not automatically retry. Request: " + request_id
+            ) from audit_error
+
+        raise
+
+    try:
+        _audit_finish(
+            request_id,
+            "response_received",
+            time.monotonic() - started,
+            result=result,
+        )
+    except Exception as exc:
+        raise OSError(
+            "Audit completion failed; execution may have completed. "
+            "Do not automatically retry. Request: " + request_id
+        ) from exc
+
+    return result
+
+
+def _lab_exchange(request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(630 if request.get("action") == "admin" else 20)
         sock.connect("/run/jarvis-lab/lab.sock")
