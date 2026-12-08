@@ -430,7 +430,7 @@ def _public_job(row, include_result=False):
     return result
 
 
-def job_request(request):
+def job_request(request, *, supervisor=False):
     import os
     import time
     import threading
@@ -438,11 +438,17 @@ def job_request(request):
 
     action = request["action"]
 
+    if supervisor and action not in ("job_status", "job_list"):
+        raise PermissionError("Supervisor access is read-only.")
+
     scope = (
         request["project"],
         request["conversation"],
-        request["worker_session"],
+        request.get("worker_session"),
     )
+
+    if not supervisor and not scope[2]:
+        raise PermissionError("Worker identity required.")
 
     if action == "job_submit":
         command = request.get("command")
@@ -560,9 +566,12 @@ def job_request(request):
                 SELECT * FROM jobs
                 WHERE project_id = ?
                   AND conversation = ?
-                  AND worker_session = ?
+                  AND (? OR worker_session = ?)
                   AND job_id = ?
-            """, (*scope, job_id)).fetchone()
+            """, (
+                scope[0], scope[1],
+                int(supervisor), scope[2], job_id
+            )).fetchone()
 
             if not row:
                 raise PermissionError(
@@ -576,9 +585,12 @@ def job_request(request):
                 SELECT * FROM jobs
                 WHERE project_id = ?
                   AND conversation = ?
-                  AND worker_session = ?
+                  AND (? OR worker_session = ?)
                 ORDER BY created_at DESC LIMIT 30
-            """, scope).fetchall()
+            """, (
+                scope[0], scope[1],
+                int(supervisor), scope[2]
+            )).fetchall()
 
             return {"jobs": [_public_job(r) for r in rows]}
 
@@ -588,13 +600,33 @@ def job_request(request):
 def workspace(args, session_id=None, task_id=None, **kwargs):
     try:
         caller = session_id or task_id
+        requested_action = args.get("action")
+
+        privileged = requested_action in ("admin", "job_submit")
+        monitoring = requested_action in ("job_status", "job_list")
+
         root, source = root_session(
-            caller, direct_worker=args.get("action") in (JOB_ACTIONS | {"admin"})
+            caller, direct_worker=privileged
         )
-        if args.get("action") in (JOB_ACTIONS | {"admin"}) and (
+
+        if monitoring and caller != root:
+            root, source = root_session(
+                caller, direct_worker=True
+            )
+
+        if privileged and (
             caller == root or source != "api_server"
         ):
             raise PermissionError("Systems delegation required.")
+
+        if monitoring and source != "api_server":
+            raise PermissionError("Project session required.")
+
+        supervisor = (
+            monitoring
+            and caller == root
+            and source == "api_server"
+        )
         match = PROJECT.fullmatch(root)
         if not match:
             raise ValueError("Open a project to use its Kali workspace.")
@@ -612,7 +644,10 @@ def workspace(args, session_id=None, task_id=None, **kwargs):
         if caller != root:
             request["worker_session"] = caller
         if action in JOB_ACTIONS:
-            return json.dumps(job_request(request), ensure_ascii=False)
+            return json.dumps(
+                job_request(request, supervisor=supervisor),
+                ensure_ascii=False
+            )
         return json.dumps(lab(request), ensure_ascii=False)
     except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
         return json.dumps({"error": str(exc)})
