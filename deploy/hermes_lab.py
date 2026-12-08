@@ -349,7 +349,7 @@ def systems_admin(record, req, journal):
     if not isinstance(command, str) or not command.strip():
         raise ValueError("A command is required.")
 
-    if len(command) > 32768 or "\\0" in command:
+    if len(command) > 32768 or "\0" in command:
         raise ValueError("Invalid command.")
 
     if type(timeout) is not int or not 1 <= timeout <= 600:
@@ -373,7 +373,7 @@ def systems_admin(record, req, journal):
     def audit():
         with journal.open("a") as trace:
             fcntl.flock(trace, fcntl.LOCK_EX)
-            trace.write(json.dumps(entry) + "\\n")
+            trace.write(json.dumps(entry) + "\n")
             trace.flush()
 
     audit()
