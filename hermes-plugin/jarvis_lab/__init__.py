@@ -239,13 +239,359 @@ def _lab_exchange(request):
     return result["data"]
 
 
+
+JOB_DB = Path("/opt/data/jarvis-jobs/jobs.sqlite3")
+
+JOB_ACTIONS = {
+    "job_submit",
+    "job_status",
+    "job_list",
+}
+
+
+def _jobs_db():
+    import os
+
+    JOB_DB.parent.mkdir(
+        mode=0o700, parents=True, exist_ok=True
+    )
+
+    fd = os.open(JOB_DB, os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+
+    db = sqlite3.connect(JOB_DB, timeout=10)
+    db.row_factory = sqlite3.Row
+
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS jobs (
+                job_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                worker_session TEXT NOT NULL,
+                execution_id TEXT,
+                state TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                started_at REAL,
+                finished_at REAL,
+                duration_ms REAL,
+                exit_code INTEGER,
+                output_bytes INTEGER DEFAULT 0,
+                error TEXT
+            )
+        """)
+
+        columns = {
+            r["name"]
+            for r in db.execute("PRAGMA table_info(jobs)")
+        }
+
+        for name, kind in (
+            ("conversation", "TEXT"),
+            ("owner_pid", "INTEGER"),
+            ("owner_token", "TEXT"),
+            ("receipt_json", "TEXT"),
+        ):
+            if name not in columns:
+                db.execute(
+                    "ALTER TABLE jobs ADD COLUMN "
+                    + name + " " + kind
+                )
+
+        db.commit()
+        return db
+
+    except Exception:
+        db.close()
+        raise
+
+
+def _process_token(pid):
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+        start = raw.rsplit(") ", 1)[1].split()[19]
+        boot = Path(
+            "/proc/sys/kernel/random/boot_id"
+        ).read_text().strip()
+
+        return boot + ":" + start
+    except (OSError, IndexError):
+        return None
+
+
+def _reconcile_jobs(db):
+    import time
+
+    rows = db.execute("""
+        SELECT job_id, owner_pid, owner_token
+        FROM jobs WHERE state = 'running'
+    """).fetchall()
+
+    for row in rows:
+        token = _process_token(row["owner_pid"])
+
+        if not token or token != row["owner_token"]:
+            db.execute("""
+                UPDATE jobs SET
+                    state = 'unknown',
+                    finished_at = ?,
+                    error = ?
+                WHERE job_id = ?
+                  AND state = 'running'
+            """, (
+                time.time(),
+                "Executor interrupted. Outcome uncertain; "
+                "do not automatically retry.",
+                row["job_id"],
+            ))
+
+
+def _run_admin_job(job_id, request):
+    import time
+
+    receipt = {}
+    error = None
+
+    try:
+        receipt = lab(request)
+
+        if not isinstance(receipt, dict):
+            raise ValueError("Invalid execution receipt")
+
+        code = receipt.get("exit_code")
+
+        if type(code) is not int:
+            raise ValueError("Missing execution exit code")
+
+        state = (
+            "timed_out" if receipt.get("timed_out")
+            else "completed" if code == 0
+            else "failed"
+        )
+
+    except Exception as exc:
+        state = "unknown"
+        error = type(exc).__name__ + (
+            ": execution outcome uncertain"
+        )
+        receipt = {}
+
+    retained = {
+        key: receipt.get(key)
+        for key in (
+            "execution_id", "uid", "container", "cwd",
+            "exit_code", "started_at", "finished_at",
+            "duration_ms", "timed_out", "truncated",
+            "output",
+        )
+    }
+
+    output = retained.get("output") or ""
+
+    with closing(_jobs_db()) as db, db:
+        db.execute("""
+            UPDATE jobs SET
+                state = ?,
+                finished_at = ?,
+                execution_id = ?,
+                duration_ms = ?,
+                exit_code = ?,
+                output_bytes = ?,
+                error = ?,
+                receipt_json = ?
+            WHERE job_id = ?
+        """, (
+            state,
+            time.time(),
+            retained.get("execution_id"),
+            retained.get("duration_ms"),
+            retained.get("exit_code"),
+            len(output.encode()),
+            error,
+            json.dumps(retained),
+            job_id,
+        ))
+
+
+def _public_job(row, include_result=False):
+    result = dict(row)
+
+    for key in ("owner_pid", "owner_token"):
+        result.pop(key, None)
+
+    receipt = result.pop("receipt_json", None)
+
+    if include_result and receipt:
+        result["result"] = json.loads(receipt)
+
+    return result
+
+
+def job_request(request):
+    import os
+    import time
+    import threading
+    from uuid import uuid4
+
+    action = request["action"]
+
+    scope = (
+        request["project"],
+        request["conversation"],
+        request["worker_session"],
+    )
+
+    if action == "job_submit":
+        command = request.get("command")
+        timeout = request.get("timeout", 120)
+
+        if (
+            not isinstance(command, str)
+            or not command.strip()
+            or len(command) > 32768
+            or "\0" in command
+        ):
+            raise ValueError("Invalid command")
+
+        if type(timeout) is not int or not 1 <= timeout <= 600:
+            raise ValueError("Invalid timeout")
+
+        admin = {
+            "action": "admin",
+            "project": scope[0],
+            "conversation": scope[1],
+            "worker_session": scope[2],
+        }
+
+        # Verify admission through the existing root interface.
+        proof = lab({
+            **admin,
+            "command": "id -u",
+            "timeout": 5,
+        })
+
+        if (
+            proof.get("exit_code") != 0
+            or proof.get("uid") != 0
+            or proof.get("output", "").strip() != "0"
+        ):
+            raise PermissionError("Systems authorization failed")
+
+        job_id = str(uuid4())
+        pid = os.getpid()
+        token = _process_token(pid)
+
+        if not token:
+            raise RuntimeError("Cannot identify executor process")
+
+        now = time.time()
+
+        with closing(_jobs_db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            _reconcile_jobs(db)
+
+            active = db.execute("""
+                SELECT COUNT(*) FROM jobs
+                WHERE state = 'running'
+            """).fetchone()[0]
+
+            if active >= 1:
+                return {
+                    "state": "busy",
+                    "message": "An asynchronous job is running."
+                }
+
+            db.execute("""
+                INSERT INTO jobs (
+                    job_id, project_id, conversation,
+                    worker_session, state, created_at,
+                    started_at, owner_pid, owner_token
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                job_id, *scope, "running",
+                now, now, pid, token,
+            ))
+
+        try:
+            threading.Thread(
+                target=_run_admin_job,
+                args=(
+                    job_id,
+                    {
+                        **admin,
+                        "command": command,
+                        "timeout": timeout,
+                    },
+                ),
+                daemon=True,
+                name="jarvis-job-" + job_id[:8],
+            ).start()
+
+        except Exception:
+            with closing(_jobs_db()) as db, db:
+                db.execute("""
+                    UPDATE jobs
+                    SET state='failed', finished_at=?, error=?
+                    WHERE job_id=?
+                """, (
+                    time.time(),
+                    "Worker startup failed before dispatch",
+                    job_id,
+                ))
+            raise
+
+        return {
+            "job_id": job_id,
+            "state": "accepted",
+            "container": "kali-cli-sandbox",
+        }
+
+    with closing(_jobs_db()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        _reconcile_jobs(db)
+
+        if action == "job_status":
+            job_id = str(UUID(request["job_id"]))
+
+            row = db.execute("""
+                SELECT * FROM jobs
+                WHERE project_id = ?
+                  AND conversation = ?
+                  AND worker_session = ?
+                  AND job_id = ?
+            """, (*scope, job_id)).fetchone()
+
+            if not row:
+                raise PermissionError(
+                    "Job not found in this assignment"
+                )
+
+            return _public_job(row, include_result=True)
+
+        if action == "job_list":
+            rows = db.execute("""
+                SELECT * FROM jobs
+                WHERE project_id = ?
+                  AND conversation = ?
+                  AND worker_session = ?
+                ORDER BY created_at DESC LIMIT 30
+            """, scope).fetchall()
+
+            return {"jobs": [_public_job(r) for r in rows]}
+
+    raise ValueError("Unknown job action")
+
+
 def workspace(args, session_id=None, task_id=None, **kwargs):
     try:
         caller = session_id or task_id
         root, source = root_session(
-            caller, direct_worker=args.get("action") == "admin"
+            caller, direct_worker=args.get("action") in (JOB_ACTIONS | {"admin"})
         )
-        if args.get("action") == "admin" and (
+        if args.get("action") in (JOB_ACTIONS | {"admin"}) and (
             caller == root or source != "api_server"
         ):
             raise PermissionError("Systems delegation required.")
@@ -253,18 +599,20 @@ def workspace(args, session_id=None, task_id=None, **kwargs):
         if not match:
             raise ValueError("Open a project to use its Kali workspace.")
         action = args.get("action")
-        if action not in ("info", "list", "read", "write", "mkdir", "command", "admin"):
+        if action not in ("info", "list", "read", "write", "mkdir", "command", "admin") and action not in JOB_ACTIONS:
             raise ValueError("Unknown workspace action.")
         request = {"action": action}
         if action != "info":
             request.update(
                 (key, args[key])
-                for key in ("path", "text", "command", "target", "timeout")
+                for key in ("path", "text", "command", "target", "timeout", "job_id")
                 if key in args
             )
         request.update(project=str(UUID(match[1])), conversation=root)
         if caller != root:
             request["worker_session"] = caller
+        if action in JOB_ACTIONS:
+            return json.dumps(job_request(request), ensure_ascii=False)
         return json.dumps(lab(request), ensure_ascii=False)
     except (OSError, ValueError, sqlite3.Error, KeyError) as exc:
         return json.dumps({"error": str(exc)})
@@ -320,6 +668,9 @@ def team(args, session_id=None, task_id=None, **kwargs):
                     " You have administrative shell access inside kali-cli-sandbox. "
                     "Use kali_project with action=admin, command=<shell command>, and timeout=<seconds>. "
                     "Commands execute as UID 0. No sudo prefix is required. "
+                    "For longer tasks, use kali_project action=job_submit with command and timeout. "
+                    "Use job_status with job_id to retrieve results, or job_list to list your jobs. "
+                    "Never automatically retry a job with unknown outcome. "
                     "Use this capability for authorized system administration and package provisioning. "
                     "For assigned OS package maintenance, call kali_maintenance with action=start "
                     f"and assignment={ticket['assignment']}. That action runs APT as container root. "
@@ -414,7 +765,11 @@ def register(ctx):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["info", "list", "read", "write", "mkdir", "command", "admin"],
+                    "enum": ["info", "list", "read", "write", "mkdir", "command", "admin", "job_submit", "job_status", "job_list"],
+                },
+                "job_id": {
+                    "type": "string",
+                    "description": "Asynchronous job identifier"
                 },
                 "path": {"type": "string"},
                 "target": {
