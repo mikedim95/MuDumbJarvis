@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 
 JOB_DB = Path("/opt/data/jarvis-jobs/jobs.sqlite3")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_QUEUED = 32
 MAX_RECORDS = 2048
 MAX_OUTPUT_BYTES = 32000
@@ -87,6 +87,19 @@ def migrate(db):
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs (state, created_at)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS job_output (
+                job_id TEXT PRIMARY KEY,
+                sequence INTEGER NOT NULL,
+                execution_id TEXT NOT NULL,
+                output_bytes INTEGER NOT NULL,
+                elapsed_ms REAL NOT NULL,
+                tail TEXT NOT NULL,
+                truncated INTEGER NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
@@ -226,3 +239,102 @@ def reconcile(db, job_id, reference):
             WHERE job_id=? AND state='unknown' AND reconciled_at IS NULL
         """, (time.time(), reference, job_id)).rowcount
     return changed == 1
+
+
+
+def save_live_output(db, job_id, instance_id, data):
+    import math
+    from uuid import UUID
+
+    if not isinstance(data, dict):
+        raise ValueError("Invalid output snapshot")
+
+    execution_id = str(UUID(data["execution_id"]))
+    count = data["output_bytes"]
+    elapsed = data["elapsed_ms"]
+    tail = data["result"]
+
+    if (
+        type(count) is not int
+        or not 0 <= count < 2**63
+        or type(elapsed) not in (int, float)
+        or not math.isfinite(elapsed)
+        or elapsed < 0
+        or not isinstance(tail, str)
+    ):
+        raise ValueError("Invalid output metadata")
+
+    encoded = tail.encode(errors="replace")
+    truncated = (
+        bool(data.get("truncated"))
+        or len(encoded) > MAX_OUTPUT_BYTES
+    )
+
+    tail = encoded[-MAX_OUTPUT_BYTES:].decode(
+        errors="ignore"
+    )
+
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+
+        owner = db.execute("""
+            SELECT 1 FROM jobs
+            WHERE job_id=?
+              AND supervisor_id=?
+              AND state='running'
+        """, (job_id, instance_id)).fetchone()
+
+        if not owner:
+            return False
+
+        previous = db.execute("""
+            SELECT sequence, execution_id, output_bytes
+            FROM job_output WHERE job_id=?
+        """, (job_id,)).fetchone()
+
+        if previous and (
+            previous["execution_id"] != execution_id
+            or count < previous["output_bytes"]
+        ):
+            raise ValueError("Inconsistent output snapshot")
+
+        sequence = previous["sequence"] + 1 if previous else 1
+
+        db.execute("""
+            INSERT INTO job_output (
+                job_id, sequence, execution_id,
+                output_bytes, elapsed_ms, tail,
+                truncated, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                sequence=excluded.sequence,
+                execution_id=excluded.execution_id,
+                output_bytes=excluded.output_bytes,
+                elapsed_ms=excluded.elapsed_ms,
+                tail=excluded.tail,
+                truncated=excluded.truncated,
+                updated_at=excluded.updated_at
+        """, (
+            job_id, sequence, execution_id,
+            count, elapsed, tail,
+            int(truncated), time.time(),
+        ))
+
+    return True
+
+
+def read_live_output(db, job_id):
+    row = db.execute("""
+        SELECT sequence, execution_id, output_bytes,
+               elapsed_ms, tail, truncated, updated_at
+        FROM job_output WHERE job_id=?
+    """, (job_id,)).fetchone()
+
+    if row is None:
+        return None
+
+    result = dict(row)
+    result["truncated"] = bool(result["truncated"])
+
+    return result

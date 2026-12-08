@@ -336,7 +336,9 @@ def project_tool(record, req):
 ADMIN_OUTPUT_LIMIT = 32000
 
 
-def collect_admin_output(command, cwd, timeout, snapshot):
+def collect_admin_output(
+    command, cwd, timeout, snapshot, on_progress=None
+):
     import signal
 
     tail = bytearray()
@@ -350,7 +352,7 @@ def collect_admin_output(command, cwd, timeout, snapshot):
     snapshot.parent.mkdir(mode=0o700, exist_ok=True)
 
     def publish():
-        store(snapshot, {
+        live = {
             "result": tail.decode(errors="replace"),
             "output_bytes": total,
             "elapsed_ms": round(
@@ -358,7 +360,12 @@ def collect_admin_output(command, cwd, timeout, snapshot):
             ),
             "truncated": total > ADMIN_OUTPUT_LIMIT,
             "updated_at": time.time(),
-        })
+        }
+
+        store(snapshot, live)
+
+        if on_progress is not None:
+            on_progress(live)
 
     publish()
 
@@ -484,7 +491,7 @@ def attach_admin_live_output(journal, events):
     return events
 
 
-def systems_admin(record, req, journal):
+def systems_admin(record, req, journal, on_progress=None):
     if os.geteuid() != 0:
         raise PermissionError("Root runtime required.")
 
@@ -538,7 +545,13 @@ def systems_admin(record, req, journal):
 
     try:
         text, size, exit_code, timed_out = collect_admin_output(
-            command, cwd, timeout, snapshot
+            command, cwd, timeout, snapshot,
+            on_progress=(
+                lambda live: on_progress({
+                    **live,
+                    "execution_id": execution_id
+                })
+            ) if on_progress is not None else None
         )
     except BaseException:
         snapshot.unlink(missing_ok=True)
@@ -582,7 +595,7 @@ def systems_admin(record, req, journal):
     return result
 
 
-def dispatch(surface, req):
+def dispatch(surface, req, *, on_progress=None):
     action = req["action"]
     with (STATE / "lock").open("r+") as lock:
         fcntl.flock(
@@ -721,6 +734,12 @@ def dispatch(surface, req):
 
                 raise PermissionError(message)
 
+            if on_progress is not None:
+                return systems_admin(
+                    record, req, journal,
+                    on_progress=on_progress
+                )
+
             return systems_admin(record, req, journal)
 
         if action not in ("info", "read", "write", "list", "mkdir", "command"):
@@ -778,10 +797,49 @@ class Handler(socketserver.StreamRequestHandler):
             raw = self.rfile.readline(1024 * 1024)
             if not raw.endswith(b"\n"):
                 raise ValueError("Invalid request size.")
-            result = {
-                "ok": True,
-                "data": dispatch(self.server.surface, json.loads(raw)),
-            }
+            request = json.loads(raw)
+
+            streaming = (
+                self.server.surface == "work"
+                and request.get("action") == "admin"
+                and request.get("stream_output") is True
+            )
+
+            disconnected = False
+
+            def progress(snapshot):
+                nonlocal disconnected
+
+                if disconnected:
+                    return
+
+                try:
+                    frame = {
+                        "event": "progress",
+                        "data": snapshot,
+                    }
+
+                    self.wfile.write(
+                        json.dumps(frame).encode() + b"\n"
+                    )
+                    self.wfile.flush()
+
+                except OSError:
+                    disconnected = True
+
+            if streaming:
+                data = dispatch(
+                    self.server.surface,
+                    request,
+                    on_progress=progress
+                )
+            else:
+                data = dispatch(
+                    self.server.surface,
+                    request
+                )
+
+            result = {"ok": True, "data": data}
         except FileExistsError as exc:
             result = {"ok": False, "status": 409, "error": str(exc)}
         except FileNotFoundError:

@@ -68,6 +68,20 @@ def execute_job(db, job, instance_id):
     job_id = job["job_id"]
     if not registry.begin_dispatch(db, job_id, instance_id):
         return
+    def on_progress(snapshot):
+        try:
+            registry.save_live_output(
+                db, job_id, instance_id, snapshot
+            )
+        except (
+            sqlite3.Error, ValueError, TypeError,
+            KeyError, RuntimeError, OverflowError
+        ) as exc:
+            LOG.warning(
+                "Job %s output snapshot rejected (%s).",
+                job_id, type(exc).__name__
+            )
+
     try:
         receipt = receipt_fields(lab({
             "action": "admin",
@@ -76,7 +90,8 @@ def execute_job(db, job, instance_id):
             "worker_session": job["worker_session"],
             "command": job["command"],
             "timeout": job["timeout"],
-        }, request_id=job["audit_request_id"]))
+        }, request_id=job["audit_request_id"],
+           on_progress=on_progress))
     except Exception as exc:
         # A denial is an explicit negative receipt. Other errors may follow dispatch.
         if isinstance(exc, ValueError) and str(exc) == ADMIN_DENIAL:

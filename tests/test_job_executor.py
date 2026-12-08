@@ -54,7 +54,7 @@ def jobs(monkeypatch, tmp_path):
             return caller, "api_server"
         return parent, "api_server"
 
-    def exchange(request):
+    def exchange(request, *, on_progress=None):
         if request["worker_session"] != "systems":
             raise ValueError(lab.ADMIN_DENIAL)
         executed.append(request["command"])
@@ -131,7 +131,7 @@ def test_receipt_and_external_audit_persist_without_duplicate_dispatch(jobs, mon
     job_id = call("job_submit", command="printf OK")["job_id"]
     proof = receipt(exit_code=exit_code, timed_out=timed_out)
 
-    def exchange(request):
+    def exchange(request, *, on_progress=None):
         executed.append(request["command"])
         return proof
 
@@ -179,7 +179,7 @@ def test_connection_error_blocks_queued_jobs_until_reconciled(jobs, monkeypatch)
     first = call("job_submit", command="printf FIRST")["job_id"]
     second = call("job_submit", command="printf SECOND")["job_id"]
 
-    def disconnect(_):
+    def disconnect(_, *, on_progress=None):
         raise TimeoutError("private connection detail")
 
     monkeypatch.setattr(lab, "_lab_exchange", disconnect)
@@ -250,7 +250,7 @@ from jarvis_lab import executor
 jarvis_lab.AUDIT_DB = Path(sys.argv[2])
 executor.work_available = lambda: True
 
-def exchange(request):
+def exchange(request, *, on_progress=None):
     Path(sys.argv[3]).write_text(request["command"])
     time.sleep(60)
 
@@ -284,3 +284,127 @@ executor.serve(Path(sys.argv[1]))
         audit_id = call("job_status", job_id=first)["audit_request_id"]
         audit_state = db.execute("SELECT state FROM executions WHERE request_id=?", (audit_id,)).fetchone()
         assert audit_state == ("pending",)
+
+
+def test_persistent_live_output(jobs, monkeypatch):
+    lab, executor, path, _, call, parent, sibling, _ = jobs
+
+    job_id = call(
+        "job_submit",
+        command="printf TEST"
+    )["job_id"]
+
+    final = receipt("FIRSTSECOND")
+    execution_id = final["execution_id"]
+
+    def exchange(request, *, on_progress=None):
+        assert on_progress is not None
+
+        on_progress({
+            "execution_id": execution_id,
+            "result": "FIRST",
+            "output_bytes": 5,
+            "elapsed_ms": 100,
+            "truncated": False
+        })
+
+        status = call(
+            "job_status",
+            caller=parent,
+            job_id=job_id
+        )
+
+        assert status["state"] == "running"
+        assert status["live_output"]["tail"] == "FIRST"
+        assert status["live_output"]["sequence"] == 1
+
+        assert "error" in call(
+            "job_status",
+            caller=sibling,
+            job_id=job_id
+        )
+
+        assert "error" in call(
+            "job_status",
+            caller="ordinary",
+            job_id=job_id
+        )
+
+        on_progress({
+            "execution_id": execution_id,
+            "result": "FIRSTSECOND",
+            "output_bytes": 11,
+            "elapsed_ms": 500,
+            "truncated": False
+        })
+
+        return final
+
+    monkeypatch.setattr(lab, "_lab_exchange", exchange)
+
+    registry = lab.job_registry
+
+    with closing(registry.connect(path)) as db:
+        registry.start_supervisor(db, "current", "container")
+
+        job = registry.claim(db, "current")
+        executor.execute_job(db, job, "current")
+
+    status = call(
+        "job_status",
+        caller=parent,
+        job_id=job_id
+    )
+
+    assert status["state"] == "completed"
+    assert status["result"]["output"] == "FIRSTSECOND"
+    assert status["live_output"]["tail"] == "FIRSTSECOND"
+    assert status["live_output"]["sequence"] == 2
+
+
+def test_live_output_bounds_and_supervisor(jobs):
+    lab, _, path, _, call, _, _, _ = jobs
+
+    job_id = call(
+        "job_submit",
+        command="printf TEST"
+    )["job_id"]
+
+    registry = lab.job_registry
+    execution_id = str(uuid4())
+
+    frame = {
+        "execution_id": execution_id,
+        "result": "x" * 100000,
+        "output_bytes": 100000,
+        "elapsed_ms": 100,
+        "truncated": True
+    }
+
+    with closing(registry.connect(path)) as db:
+        registry.start_supervisor(db, "current", "container")
+        registry.claim(db, "current")
+
+        assert not registry.save_live_output(
+            db, job_id, "wrong-supervisor", frame
+        )
+
+        assert registry.save_live_output(
+            db, job_id, "current", frame
+        )
+
+        live = registry.read_live_output(db, job_id)
+
+        assert len(live["tail"].encode()) <= 32000
+        assert live["output_bytes"] == 100000
+        assert live["truncated"] is True
+
+        with pytest.raises(ValueError):
+            registry.save_live_output(
+                db, job_id, "current",
+                {**frame, "output_bytes": 1}
+            )
+
+        assert registry.read_live_output(
+            db, job_id
+        )["sequence"] == 1

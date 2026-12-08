@@ -176,7 +176,7 @@ def _audit_finish(request_id, state, elapsed,
         ))
 
 
-def lab(request, *, request_id=None):
+def lab(request, *, request_id=None, on_progress=None):
     import time
 
     if request.get("action") not in AUDITED_ACTIONS:
@@ -187,7 +187,11 @@ def lab(request, *, request_id=None):
     started = time.monotonic()
 
     try:
-        result = _lab_exchange(request)
+        result = (
+            _lab_exchange(request, on_progress=on_progress)
+            if on_progress is not None
+            else _lab_exchange(request)
+        )
 
     except Exception as exc:
         denied = (
@@ -228,13 +232,36 @@ def lab(request, *, request_id=None):
     return result
 
 
-def _lab_exchange(request):
+def _lab_exchange(request, *, on_progress=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(630 if request.get("action") == "admin" else 20)
         sock.connect("/run/jarvis-lab/lab.sock")
-        sock.sendall(json.dumps(request).encode() + b"\n")
+        outgoing = dict(request)
+
+        if on_progress is not None:
+            outgoing["stream_output"] = True
+
+        sock.sendall(json.dumps(outgoing).encode() + b"\n")
+
         with sock.makefile("rb") as stream:
-            result = json.loads(stream.readline(2 * 1024 * 1024))
+            while True:
+                raw = stream.readline(2 * 1024 * 1024)
+
+                if not raw or not raw.endswith(b"\n"):
+                    raise ValueError("Incomplete execution frame")
+
+                result = json.loads(raw)
+
+                if result.get("event") == "progress":
+                    if on_progress is None:
+                        raise ValueError(
+                            "Unexpected progress frame"
+                        )
+
+                    on_progress(result["data"])
+                    continue
+
+                break
     if not result["ok"]:
         raise ValueError(result["error"])
     return result["data"]
@@ -314,7 +341,18 @@ def job_request(request, *, supervisor=False):
             ).fetchone()
             if row is None:
                 raise PermissionError("Job not found in this assignment")
-            return job_registry.public_job(row, include_result=True)
+            result = job_registry.public_job(
+                row, include_result=True
+            )
+
+            live = job_registry.read_live_output(
+                db, job_id
+            )
+
+            if live is not None:
+                result["live_output"] = live
+
+            return result
 
         if action == "job_list":
             rows = db.execute(
