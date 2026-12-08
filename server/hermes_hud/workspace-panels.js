@@ -1,4 +1,4 @@
-/* Independent left/right columns. Narrow screens use dismissible side drawers. */
+/* Independent workspace and agent columns. Narrow screens use dismissible drawers. */
 (() => {
   if(!document.body.classList.contains('ai-minimal'))return;
   const el=id=>document.getElementById(id),narrow=matchMedia('(max-width:1023px)');
@@ -9,7 +9,7 @@
   function restore(){for(const side of ['left','right'])state[side]=localStorage.getItem(storageKey(side))!=='closed'&&(!narrow.matches||localStorage.getItem(storageKey(side))==='open');}
   function render(){
     for(const side of ['left','right']){
-      const available=!panels[side].hidden,open=available&&state[side],label=side==='left'?'conversations':'agents';
+      const available=!panels[side].hidden,open=available&&state[side],label=side==='left'?'workspace':'agents';
       document.body.dataset[side+'Panel']=open?'open':'closed';
       panels[side].inert=!open;panels[side].setAttribute('aria-hidden',String(!open));
       buttons[side].disabled=!available;buttons[side].setAttribute('aria-expanded',String(open));

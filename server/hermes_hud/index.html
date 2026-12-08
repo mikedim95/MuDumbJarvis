@@ -1,18 +1,43 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JARVIS</title><link rel="stylesheet" href="workspace.css"><link rel="stylesheet" href="agent-roster.css"><link rel="stylesheet" href="workspace-panels.css"><script defer src="workspace-panels.js"></script><script defer src="workspace.js"></script><script defer src="employee-drawer.js"></script></head>
 <body class="ai-minimal" data-workspace="true">
-<header><strong>JARVIS</strong><nav aria-label="Workspaces"><button id="directModeBtn" type="button">Chat</button><button id="generalModeBtn" type="button">General</button><button id="projectsModeBtn" type="button">Projects</button></nav></header>
+<header><strong>JARVIS</strong></header>
 <main id="center">
     <div id="workspaceControls" aria-label="Side panels">
-      <button id="generalSidebarToggle" class="rail-toggle" aria-controls="generalNav" aria-expanded="true" aria-label="Hide conversations sidebar" title="Hide conversations sidebar" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="rail-shade" d="M4 5h4v14H4z"/></svg></button>
+      <button id="generalSidebarToggle" class="rail-toggle" aria-controls="generalNav" aria-expanded="true" aria-label="Hide workspace sidebar" title="Hide workspace sidebar" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="rail-shade" d="M4 5h4v14H4z"/></svg></button>
+      <button id="agentsSidebarToggle" class="rail-toggle" aria-controls="agentsRail" aria-expanded="true" aria-label="Hide agents sidebar" title="Hide agents sidebar" type="button">Agents</button>
       <h2 id="workspaceScopeTitle" tabindex="-1"></h2>
-      <button id="agentsSidebarToggle" class="rail-toggle" aria-controls="agentsRail" aria-expanded="true" aria-label="Hide agents sidebar" title="Hide agents sidebar" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/><path class="rail-shade" d="M16 5h4v14h-4z"/></svg></button>
     </div>
     <div id="workspaceBackdrop" hidden></div>
-<aside id="generalNav" aria-label="Workspace sidebar" hidden>
-<button id="labActivityBtn" hidden>Lab activity</button>
-<div class="rail-heading"><h2>Conversations</h2><button id="newConversation" title="New conversation" aria-label="New conversation">＋</button></div><div id="threads"></div>
-<button id="knowledgeBtn">Knowledge</button> <button id="schedulesBtn">Schedules</button></aside>
+<nav id="generalNav" aria-label="Workspace">
+  <div class="sidebar-tools">
+    <button id="schedulesBtn" class="sidebar-link" type="button">Cron jobs</button>
+    <button id="knowledgeBtn" class="sidebar-link" type="button">Knowledge</button>
+    <button id="labActivityBtn" class="sidebar-link" type="button" hidden>Lab activity</button>
+  </div>
+  <section class="sidebar-section" aria-labelledby="sidebarProjectsHeading">
+    <div class="rail-heading">
+      <h2 id="sidebarProjectsHeading"><button id="projectsModeBtn" class="sidebar-link" type="button">Projects</button></h2>
+      <button id="sidebarNewProjectBtn" class="sidebar-icon" type="button" title="New project" aria-label="New project">+</button>
+    </div>
+    <ul id="sidebarProjects"></ul>
+    <p id="sidebarProjectStatus" class="sidebar-status" role="status"></p>
+    <div id="projectConversations" hidden>
+      <h3>Project conversations</h3>
+      <div id="projectThreads"></div>
+    </div>
+  </section>
+  <section class="sidebar-section" aria-labelledby="sidebarChatsHeading">
+    <div class="rail-heading">
+      <h2 id="sidebarChatsHeading">Chats</h2>
+      <button id="newConversation" class="sidebar-icon" type="button" title="New conversation" aria-label="New conversation">+</button>
+    </div>
+    <button id="directModeBtn" class="sidebar-link" type="button">Chat</button>
+    <button id="generalModeBtn" class="sidebar-link" type="button">General</button>
+    <div id="threads"></div>
+    <p id="sidebarChatStatus" class="sidebar-status" role="status"></p>
+  </section>
+</nav>
 <div id="workspaceMain">
 <section id="projectBrowser" hidden><div class="heading"><h1>Projects</h1><button class="primary" id="newProjectBtn">New Project</button></div><p role="status" id="projectListStatus"></p><ul id="projectList"></ul></section>
 <section id="workspace" hidden>

@@ -12,7 +12,7 @@ On the configured Linux host, run the following command from the repository root
 
 Open <http://localhost:8765/hud/> and unlock the dashboard with the local `JARVIS_HUD_TOKEN` from `deploy/.env`. The dashboard binds to loopback. For access over SSH, forward local port 8765 to port 8765 on the host.
 
-Select **Chat** for the direct conversation, **General** for other conversations, or **Projects** for work in a project folder. The **Agents** drawer shows JARVIS, standing employees, and their activity. [Runtime and project storage](RUNTIME_ISOLATION.md)
+Select **Projects** in the left sidebar to open a project folder. Hover over a project or focus its row to find the conversation and delete actions. **Chat**, **General**, and other conversations appear below the projects. The left-hand **Agents** panel shows the team in general views and the deployed agents with their live status in a project. [Runtime and project storage](RUNTIME_ISOLATION.md)
 
 ## JARVIS operating instructions
 

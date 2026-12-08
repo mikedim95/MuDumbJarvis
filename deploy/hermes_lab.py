@@ -333,6 +333,99 @@ def project_tool(record, req):
     raise ValueError("Unknown workspace action.")
 
 
+def systems_admin(record, req, journal):
+    import signal
+    import tempfile
+
+    if os.geteuid() != 0:
+        raise PermissionError("Root runtime required.")
+
+    if os.environ.get("JARVIS_PROJECT_CONTAINER") != "kali-cli-sandbox":
+        raise PermissionError("Incorrect administrative target.")
+
+    command = req.get("command")
+    timeout = req.get("timeout", 120)
+
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError("A command is required.")
+
+    if len(command) > 32768 or "\\0" in command:
+        raise ValueError("Invalid command.")
+
+    if type(timeout) is not int or not 1 <= timeout <= 600:
+        raise ValueError("Timeout must be between 1 and 600 seconds.")
+
+    cwd = HOME_DIR / record["folder"]
+
+    entry = {
+        "time": time.time(),
+        "uid": 0,
+        "gid": os.getegid(),
+        "action": "command",
+        "mode": "systems_admin",
+        "worker_session": req["worker_session"],
+        "command": command,
+        "path": str(cwd),
+        "exit_code": None,
+        "result": "Started as container root."
+    }
+
+    def audit():
+        with journal.open("a") as trace:
+            fcntl.flock(trace, fcntl.LOCK_EX)
+            trace.write(json.dumps(entry) + "\\n")
+            trace.flush()
+
+    audit()
+
+    timed_out = False
+
+    with tempfile.TemporaryFile() as output:
+        proc = subprocess.Popen(
+            ["/bin/bash", "--noprofile", "--norc", "-c", command],
+            cwd=cwd,
+            env=lab_maintenance.ENV,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+
+        size = output.seek(0, os.SEEK_END)
+        output.seek(max(0, size - 32000))
+        text = output.read().decode(errors="replace")
+
+    result = {
+        "container": "kali-cli-sandbox",
+        "uid": 0,
+        "cwd": str(cwd),
+        "command": command,
+        "exit_code": 124 if timed_out else proc.returncode,
+        "timed_out": timed_out,
+        "truncated": size > 32000,
+        "output": text,
+    }
+
+    entry.update(
+        exit_code=result["exit_code"],
+        result=text[-2200:],
+        finished_at=time.time(),
+    )
+    audit()
+
+    return result
+
+
 def dispatch(surface, req):
     action = req["action"]
     with (STATE / "lock").open("r+") as lock:
@@ -442,6 +535,13 @@ def dispatch(surface, req):
                 req["assignment"],
                 start=action == "maintenance_start",
             )
+        if action == "admin":
+            if surface != "work" or lab_uid(project, req) != 0:
+                raise PermissionError(
+                    "Administrative execution requires an assigned Systems worker."
+                )
+            return systems_admin(record, req, journal)
+
         if action not in ("info", "read", "write", "list", "mkdir", "command"):
             raise ValueError("Unknown workspace tool.")
         network_check = action == "command" and req.get("command") in CHECKS

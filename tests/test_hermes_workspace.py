@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -321,10 +321,12 @@ def test_team_view_uses_the_real_project_lineage(monkeypatch, tmp_path):
         lambda **kw: real(**kw, transport=httpx.MockTransport(response)),
     )
     monkeypatch.setattr(workspace, "LOGS", tmp_path)
-    monkeypatch.setattr(
-        workspace,
-        "project_io",
-        lambda action, **kw: {
+    activity_available = True
+
+    def project_io(action, **kwargs):
+        if action == "activity" and not activity_available:
+            raise HTTPException(400, "Invalid command activity log.")
+        return {
             "team_list": [emp],
             "project": {"id": scope},
             "activity": [
@@ -335,7 +337,12 @@ def test_team_view_uses_the_real_project_lineage(monkeypatch, tmp_path):
                     "exit_code": 0,
                 }
             ],
-        }[action],
+        }[action]
+
+    monkeypatch.setattr(
+        workspace,
+        "project_io",
+        project_io,
     )
     cfg = type("Hermes", (), {"base": "http://hermes", "headers": staticmethod(dict)})
     app = FastAPI()
@@ -368,10 +375,14 @@ def test_team_view_uses_the_real_project_lineage(monkeypatch, tmp_path):
             ("child", True),
         ]
         running["run_1"] = "waiting_for_approval"
-        assert (
-            client.get("/api/team", params={"mission_id": scope}).json()["jarvis_activity"]
-            == "waiting"
-        )
+        activity_available = False
+        data = client.get("/api/team", params={"mission_id": scope}).json()
+        assert data["jarvis_activity"] == "waiting"
+        assert data["activity_notice"] == "Project command history is unavailable."
+        assert [(w["id"], w["last_command"]) for w in data["workers"]] == [
+            ("nested", None),
+            ("child", None),
+        ]
 
 
 def test_network_request_remains_bound_to_the_owners_conversation(

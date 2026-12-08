@@ -43,7 +43,7 @@ def root_session(session_id, *, direct_worker=False):
 
 def lab(request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(20)
+        sock.settimeout(630 if request.get("action") == "admin" else 20)
         sock.connect("/run/jarvis-lab/lab.sock")
         sock.sendall(json.dumps(request).encode() + b"\n")
         with sock.makefile("rb") as stream:
@@ -56,18 +56,24 @@ def lab(request):
 def workspace(args, session_id=None, task_id=None, **kwargs):
     try:
         caller = session_id or task_id
-        root, _ = root_session(caller)
+        root, source = root_session(
+            caller, direct_worker=args.get("action") == "admin"
+        )
+        if args.get("action") == "admin" and (
+            caller == root or source != "api_server"
+        ):
+            raise PermissionError("Systems delegation required.")
         match = PROJECT.fullmatch(root)
         if not match:
             raise ValueError("Open a project to use its Kali workspace.")
         action = args.get("action")
-        if action not in ("info", "list", "read", "write", "mkdir", "command"):
+        if action not in ("info", "list", "read", "write", "mkdir", "command", "admin"):
             raise ValueError("Unknown workspace action.")
         request = {"action": action}
         if action != "info":
             request.update(
                 (key, args[key])
-                for key in ("path", "text", "command", "target")
+                for key in ("path", "text", "command", "target", "timeout")
                 if key in args
             )
         request.update(project=str(UUID(match[1])), conversation=root)
@@ -125,7 +131,10 @@ def team(args, session_id=None, task_id=None, **kwargs):
                     }
                 )
                 context += (
-                    " Your project tools run as the Kali container root user. Use the id or whoami command to verify. "
+                    " You have administrative shell access inside kali-cli-sandbox. "
+                    "Use kali_project with action=admin, command=<shell command>, and timeout=<seconds>. "
+                    "Commands execute as UID 0. No sudo prefix is required. "
+                    "Use this capability for authorized system administration and package provisioning. "
                     "For assigned OS package maintenance, call kali_maintenance with action=start "
                     f"and assignment={ticket['assignment']}. That action runs APT as container root. "
                     "If running, call status with the same assignment until it completes. "
@@ -219,7 +228,7 @@ def register(ctx):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["info", "list", "read", "write", "mkdir", "command"],
+                    "enum": ["info", "list", "read", "write", "mkdir", "command", "admin"],
                 },
                 "path": {"type": "string"},
                 "target": {
@@ -227,9 +236,15 @@ def register(ctx):
                     "description": "Hostname or IP for a connectivity check",
                 },
                 "text": {"type": "string", "description": "Text to write"},
+                "timeout": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 600,
+                    "description": "Administrative command timeout in seconds"
+                },
                 "command": {
                     "type": "string",
-                    "description": "Allowed command to execute in the project workspace.",
+                    "description": "Project command, or shell command for authenticated Systems using action=admin.",
                 },
             },
         },

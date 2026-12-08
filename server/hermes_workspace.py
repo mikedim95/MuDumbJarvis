@@ -330,11 +330,13 @@ def routes(auth, hermes):
                 break
             offset += 200
         markers = {f"[{UUID(emp['id']).hex[:16]}]": emp["name"] for emp in staff}
-        events = (
-            await asyncio.to_thread(project_io, "activity", project=scope)
-            if scope
-            else []
-        )
+        events = []
+        activity_notice = None
+        if scope:
+            try:
+                events = await asyncio.to_thread(project_io, "activity", project=scope)
+            except HTTPException:
+                activity_notice = "Project command history is unavailable."
         last_commands = {
             event["worker_session"]: {
                 key: event.get(key)
@@ -380,7 +382,10 @@ def routes(auth, hermes):
             ),
             "idle",
         )
-        return {"employees": staff, "workers": workers, "jarvis_activity": jarvis_status}
+        result = {"employees": staff, "workers": workers, "jarvis_activity": jarvis_status}
+        if activity_notice:
+            result["activity_notice"] = activity_notice
+        return result
 
     @router.get("/admin/conversations")
     async def threads(mission_id: UUID | None = None):

@@ -2,7 +2,8 @@
 
 (() => {
   const jarvisId = 'jarvis';
-  const states = {idle:'Idle', active:'Running', queued:'Queued', waiting:'Waiting', unknown:'Unknown'};
+  const states = {idle:'Idle', active:'Running', queued:'Queued', waiting:'Waiting',
+    ended:'Session ended', inactive:'Inactive', unknown:'Unknown'};
   const originalFaces = {systems:'systems',software:'software',security:'security',osint:'osint',research:'osint'};
   const reserveFaces = ['prism','relay','halo','vector'];
   const map = el('agentsMap');
@@ -16,7 +17,10 @@
 
   function project() { return state.view === 'chat' ? state.project : null; }
   function visible() { return !document.hidden && document.body.dataset.rightPanel === 'open' && !el('unlock').open; }
-  function matches(agent, worker) { return agent.id === jarvisId || agent.name === worker.employee; }
+  function matches(agent, worker) {
+    if (agent.workerId) return agent.workerId === worker.id;
+    return agent.id === jarvisId || agent.name === worker.employee;
+  }
   function lastCommand(worker) {
     const c = worker?.last_command;
     if (!c) return '';
@@ -28,6 +32,7 @@
       const ids = agent.id === jarvisId ? null : () => new Set(jobs.filter(w => matches(agent,w)).map(w => w.id));
       return showLabActivity(ids,agent.name);
     },'agent-terminal-open');
+    trigger.dataset.agentId = agent.id;
     trigger.setAttribute('aria-label', 'Open ' + agent.name + ' lab activity');
     trigger.title = trigger.getAttribute('aria-label');
     return trigger;
@@ -42,12 +47,18 @@
     const frame = node('span',null,'agent-likeness');
     const initials = node('span',agent.name.split(/\s+/).slice(0,2).map(s => s[0]).join(''),'agent-initials');
     initials.setAttribute('aria-hidden','true');
-    const img = node('img',null,'agent-portrait');
-    img.alt = ''; img.width = 240; img.height = 240;
-    img.onerror = () => { img.hidden = true; };
-    img.src = '/hud/portraits/' + agent.face + '.webp';
-    frame.append(initials,img,node('span',states[agent.activity],'agent-activity'));
-    card.append(frame,node('span',agent.name,'agent-name'),node('span',agent.caption,'agent-specialization'));
+    frame.append(initials);
+    if (agent.face) {
+      const img = node('img',null,'agent-portrait');
+      img.alt = ''; img.width = 36; img.height = 36;
+      img.onerror = () => { img.hidden = true; };
+      img.src = '/hud/portraits/' + agent.face + '.webp';
+      frame.append(img);
+    }
+    const info = node('span',null,'agent-info');
+    info.append(node('span',agent.name,'agent-name'),node('span',agent.caption,'agent-specialization'),
+      node('span',states[agent.activity],'agent-activity'));
+    card.append(frame,info);
     if (!project()) return card;
     const tile = node('div',null,'agent-terminal-tile');
     tile.append(card,activityButton(agent));
@@ -95,43 +106,66 @@
     }
   }
   function render(data,offline=false) {
+    const currentProject = project();
     const assigned = data.workers || [];
+    const activity = assignments => offline ? 'unknown' : assignments.some(w => w.active) ? 'active' :
+      currentProject && assignments.length ? (assignments[0].ended_at ? 'ended' : 'inactive') : 'idle';
     let reserve = 0;
     const people = [{id:jarvisId,name:'JARVIS',caption:'Master Orchestrator',face:'jarvis',activity:offline ? 'unknown' : data.jarvis_activity || 'unknown'}];
     for (const hire of data.employees || []) {
       const key = hire.name.toLowerCase().replace(/^jarvis\s+/,'');
       const face = originalFaces[key] || reserveFaces[reserve++ % reserveFaces.length];
-      const activity = offline ? 'unknown' : assigned.some(w => w.employee===hire.name && w.active) ? 'active' : 'idle';
-      people.push({...hire,role:hire.role,caption:key === 'systems' ? 'Systems Engineering' : hire.role.split(/[.;]/)[0],face,activity});
+      const assignments = assigned.filter(worker => worker.employee === hire.name);
+      if (currentProject && !assignments.length) continue;
+      people.push({...hire,caption:key === 'systems' ? 'Systems Engineering' : hire.role.split(/[.;]/)[0],
+        face,activity:activity(assignments)});
     }
-    const next = JSON.stringify([project()?.id || '',people,assigned]);
+    if (currentProject) {
+      for (const worker of assigned.filter(worker => !worker.employee)) {
+        people.push({id:'worker:'+worker.id, workerId:worker.id, name:'Temporary worker',
+          caption:worker.task || 'Delegated work', activity:activity([worker])});
+      }
+    }
+    people.sort((a,b) => a.name.localeCompare(b.name));
+    const next = JSON.stringify([currentProject?.id || '',people,assigned,offline]);
     if (signature === next) return;
     signature=next; team=people; jobs=assigned;
-    const focused = document.activeElement.closest?.('.agent-station')?.dataset.agentId;
-    const leader = node('div'); leader.id='agentLeader'; leader.append(portrait(team[0]));
-    map.replaceChildren(leader);
-    if (team.length>1) {
-      const members=node('ul'); members.id='agentTeam'; members.setAttribute('aria-label','Team members');
-      for (const person of team.slice(1)) { const item=node('li');item.append(portrait(person));members.append(item); }
-      map.append(members);
+    const focused = map.contains(document.activeElement) ? document.activeElement : null;
+    const members = node('ul');
+    members.id = 'agentTeam';
+    for (const person of team) {
+      const item = node('li');
+      item.append(portrait(person));
+      members.append(item);
     }
-    el('agentsHeading').textContent=project() ? 'Project agents' : 'Agents';
+    map.replaceChildren(members);
     const active = team.filter(person => person.activity==='active').length;
     el('agentsActivitySummary').textContent=offline ? 'Status unavailable' : team.length + (team.length===1?' agent':' agents') + ' · '+active+' running now';
     select(selectedId);
-    if (focused) Array.from(map.querySelectorAll('.agent-station')).find(b => b.dataset.agentId===focused)?.focus({preventScroll:true});
+    if (focused) [...map.querySelectorAll('button')].find(button => button.dataset.agentId === focused.dataset.agentId &&
+      button.className === focused.className)?.focus({preventScroll:true});
   }
   let lastData = null;
+  let loadedScope = null;
   function schedule() {
     clearTimeout(timer);
+    const mission = project()?.id || null;
+    if (mission !== loadedScope) {
+      loadedScope = mission;
+      lastData = null; selectedId = null; signature = ''; jobs = []; team = [];
+      map.replaceChildren();
+      details.hidden = true;
+      el('agentsActivitySummary').textContent = '';
+      el('agentsNotice').textContent = '';
+    }
+    el('agentsHeading').textContent = mission ? 'Project agents' : 'Agents';
     const version=++generation;
     if (!visible() || !state.view) return;
     async function refresh() {
       try {
-        const p=project();
-        const result=await api('team'+(p?'?mission_id='+p.id:''));
+        const result=await api('team'+(mission?'?mission_id='+mission:''));
         if (generation!==version || !visible()) return;
-        lastData=result; el('agentsNotice').textContent=''; render(result);
+        lastData=result; el('agentsNotice').textContent=result.activity_notice || ''; render(result);
       } catch(error) {
         if (generation!==version || !visible()) return;
         el('agentsNotice').textContent=error.message;
@@ -142,11 +176,6 @@
     refresh();
   }
   window.addEventListener('jarvis-panels-changed',schedule);
-  window.addEventListener('jarvis-mode-changed',() => {
-    lastData=null; selectedId=null; signature=''; jobs=[]; team=[];
-    map.replaceChildren();details.hidden=true;el('agentsActivitySummary').textContent='';el('agentsNotice').textContent='';
-    schedule();
-  });
   document.addEventListener('visibilitychange',schedule);
   schedule();
 })();
