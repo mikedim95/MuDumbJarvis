@@ -165,3 +165,39 @@ dialog{background:var(--bg);color:var(--text);padding:24px;width:min(430px,calc(
   color: #94a3b8;
 }
 
+
+
+/* Live administrative execution */
+
+.lab-cwd {
+  display: block;
+  color: #64748b;
+  font-family: monospace;
+  font-size: 11px;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+
+.lab-live {
+  color: #38bdf8;
+  border: 1px solid #38bdf8;
+  animation: lab-live-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes lab-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lab-live { animation: none; }
+}
+
+#detailBody .lab-event[data-state="running"] {
+  border-color: #244b64;
+  border-left-color: #38bdf8;
+}
+
+#detailBody .lab-event[data-state="running"] pre {
+  color: #86efac;
+}

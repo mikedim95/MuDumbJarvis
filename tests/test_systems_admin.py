@@ -170,5 +170,72 @@ class SystemsAdminTests(unittest.TestCase):
             self.execute("printf OK", timeout=601)
 
 
+
+    def test_live_output_before_completion(self):
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                self.execute,
+                "printf 'FIRST'; sleep 3; printf 'SECOND'",
+                10
+            )
+
+            observed = False
+            deadline = time.monotonic() + 2.5
+
+            while time.monotonic() < deadline:
+                if self.journal.exists():
+                    events = [
+                        json.loads(line)
+                        for line in
+                        self.journal.read_text().splitlines()
+                    ]
+
+                    events = lab.attach_admin_live_output(
+                        self.journal, events
+                    )
+
+                    if any(
+                        e.get("live")
+                        and "FIRST" in e.get("result", "")
+                        for e in events
+                    ):
+                        observed = True
+                        break
+
+                time.sleep(0.1)
+
+            self.assertTrue(observed)
+            self.assertFalse(future.done())
+
+            result = future.result(timeout=10)
+
+        self.assertEqual(result["output"], "FIRSTSECOND")
+        self.assertEqual(result["exit_code"], 0)
+
+    def test_large_output_is_bounded(self):
+        result = self.execute(
+            """python3 -c 'print("x"*100000)'"""
+        )
+
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["output_bytes"], 100001)
+        self.assertLessEqual(
+            len(result["output"].encode()), 32000
+        )
+
+    def test_live_snapshot_cleanup(self):
+        self.execute("printf OK")
+
+        folder = self.journal.with_suffix(".live")
+
+        self.assertEqual(
+            list(folder.glob("*.json")), []
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

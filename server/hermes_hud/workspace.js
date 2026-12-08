@@ -433,7 +433,24 @@ function showLabActivity(getWorkerIds, employee, projectId = scope()) {
 
     row.dataset.state = state;
     const label = ev.target || (ev.action === 'maintenance' || (ev.path === '.' && ev.command) ? '' : ev.path);
-    row.append(node('small',new Date(ev.time*1000).toLocaleTimeString()),node('div',[ev.command || ev.action,label].filter(Boolean).join(' ')),node('pre',ev.result));
+    const administrative = ev.mode === 'systems_admin';
+
+    row.append(
+      node('small', new Date(ev.time*1000).toLocaleTimeString()),
+      node('div', administrative
+        ? ev.command
+        : [ev.command || ev.action,label].filter(Boolean).join(' '))
+    );
+
+    if (administrative && ev.path) {
+      row.append(node('span', 'CWD: ' + ev.path, 'lab-cwd'));
+    }
+
+    row.append(node('pre', ev.result || ''));
+
+    if (ev.live_stale && ev.exit_code == null) {
+      row.dataset.state = 'neutral';
+    }
     if (ev.argv) row.insertBefore(node('code',ev.argv.join(' ')),row.lastChild);
     const metadata = [];
 
@@ -480,7 +497,9 @@ function showLabActivity(getWorkerIds, employee, projectId = scope()) {
         ));
       } else if (ev.execution_id) {
         footer.append(node(
-          'span', 'RUNNING', 'lab-status'
+          'span',
+          ev.live_stale ? 'COMPLETION UNKNOWN' : 'RUNNING',
+          'lab-status'
         ));
       }
 
@@ -505,11 +524,31 @@ function showLabActivity(getWorkerIds, employee, projectId = scope()) {
       }
     }
 
+    if (ev.live && Number.isFinite(ev.elapsed_ms)) {
+      footer.append(node(
+        'span',
+        (ev.elapsed_ms / 1000).toFixed(1) + 's elapsed',
+        'lab-duration'
+      ));
+
+      footer.append(node(
+        'span', 'LIVE', 'lab-live'
+      ));
+    }
+
+    if (Number.isFinite(ev.output_bytes)) {
+      footer.append(node(
+        'span',
+        (ev.output_bytes / 1024).toFixed(2) + ' KiB',
+        'lab-muted'
+      ));
+    }
+
     if (footer.childNodes.length) row.append(footer);
     body.append(row);
   }
   if (!visible.length) body.append(node('p','No commands or file operations yet.'));
-  },1600);
+  },750);
 }
 on('labActivityBtn', () => showLabActivity());
 on('knowledgeBtn', async () => {

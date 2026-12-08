@@ -333,10 +333,158 @@ def project_tool(record, req):
     raise ValueError("Unknown workspace action.")
 
 
-def systems_admin(record, req, journal):
-    import signal
-    import tempfile
+ADMIN_OUTPUT_LIMIT = 32000
 
+
+def collect_admin_output(command, cwd, timeout, snapshot):
+    import signal
+
+    tail = bytearray()
+    total = 0
+    timed_out = False
+    started = time.monotonic()
+    deadline = started + timeout
+    next_update = started
+    drain_until = None
+
+    snapshot.parent.mkdir(mode=0o700, exist_ok=True)
+
+    def publish():
+        store(snapshot, {
+            "result": tail.decode(errors="replace"),
+            "output_bytes": total,
+            "elapsed_ms": round(
+                (time.monotonic() - started) * 1000, 3
+            ),
+            "truncated": total > ADMIN_OUTPUT_LIMIT,
+            "updated_at": time.time(),
+        })
+
+    publish()
+
+    proc = subprocess.Popen(
+        ["/bin/bash", "--noprofile", "--norc", "-c", command],
+        cwd=cwd,
+        env=lab_maintenance.ENV,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        bufsize=0,
+    )
+
+    try:
+        with proc.stdout, selectors.DefaultSelector() as selector:
+            fd = proc.stdout.fileno()
+            os.set_blocking(fd, False)
+            selector.register(fd, selectors.EVENT_READ)
+
+            while True:
+                now = time.monotonic()
+                exited = proc.poll() is not None
+
+                if not exited and now >= deadline:
+                    timed_out = True
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+                    exited = True
+
+                if exited and drain_until is None:
+                    drain_until = now + 0.25
+
+                if exited and now >= drain_until:
+                    break
+
+                ready = selector.select(0.1)
+
+                for key, _ in ready:
+                    try:
+                        chunk = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+
+                    if not chunk:
+                        selector.unregister(key.fd)
+                        continue
+
+                    total += len(chunk)
+                    tail.extend(chunk)
+
+                    if len(tail) > ADMIN_OUTPUT_LIMIT:
+                        del tail[:-ADMIN_OUTPUT_LIMIT]
+
+                if now >= next_update:
+                    publish()
+                    next_update = now + 0.25
+
+                if exited and not selector.get_map():
+                    break
+
+                if exited and not ready:
+                    break
+
+        proc.wait()
+        publish()
+
+        return (
+            tail.decode(errors="replace"),
+            total,
+            124 if timed_out else proc.returncode,
+            timed_out,
+        )
+
+    except BaseException:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        raise
+
+
+def attach_admin_live_output(journal, events):
+    for event in events:
+        if (
+            event.get("mode") != "systems_admin"
+            or event.get("exit_code") is not None
+            or not event.get("execution_id")
+        ):
+            continue
+
+        try:
+            execution_id = str(UUID(event["execution_id"]))
+
+            path = journal.with_suffix(".live") / (
+                execution_id + ".json"
+            )
+
+            live = json.loads(path.read_text())
+
+            if time.time() - live["updated_at"] > 5:
+                event["live_stale"] = True
+                continue
+
+            event.update(
+                result=live["result"],
+                elapsed_ms=live["elapsed_ms"],
+                output_bytes=live["output_bytes"],
+                truncated=live["truncated"],
+                live=True,
+            )
+
+        except (OSError, ValueError, KeyError, TypeError):
+            event["live_stale"] = (
+                time.time() - event["time"] > 5
+            )
+
+    return events
+
+
+def systems_admin(record, req, journal):
     if os.geteuid() != 0:
         raise PermissionError("Root runtime required.")
 
@@ -384,32 +532,17 @@ def systems_admin(record, req, journal):
 
     audit()
 
-    timed_out = False
+    snapshot = journal.with_suffix(".live") / (
+        execution_id + ".json"
+    )
 
-    with tempfile.TemporaryFile() as output:
-        proc = subprocess.Popen(
-            ["/bin/bash", "--noprofile", "--norc", "-c", command],
-            cwd=cwd,
-            env=lab_maintenance.ENV,
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
+    try:
+        text, size, exit_code, timed_out = collect_admin_output(
+            command, cwd, timeout, snapshot
         )
-
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-
-        size = output.seek(0, os.SEEK_END)
-        output.seek(max(0, size - 32000))
-        text = output.read().decode(errors="replace")
+    except BaseException:
+        snapshot.unlink(missing_ok=True)
+        raise
 
     finished_at = time.time()
     duration_ms = round(
@@ -425,7 +558,8 @@ def systems_admin(record, req, journal):
         "uid": 0,
         "cwd": str(cwd),
         "command": command,
-        "exit_code": 124 if timed_out else proc.returncode,
+        "exit_code": exit_code,
+        "output_bytes": size,
         "timed_out": timed_out,
         "truncated": size > 32000,
         "output": text,
@@ -434,12 +568,16 @@ def systems_admin(record, req, journal):
     entry.update(
         exit_code=result["exit_code"],
         result=text[-2200:],
+        output_bytes=size,
         finished_at=finished_at,
         duration_ms=duration_ms,
         timed_out=result["timed_out"],
         truncated=result["truncated"],
     )
-    audit()
+    try:
+        audit()
+    finally:
+        snapshot.unlink(missing_ok=True)
 
     return result
 
@@ -512,8 +650,11 @@ def dispatch(surface, req):
                     f.seek(max(0, journal.stat().st_size - 256 * 1024))
                     if f.tell():
                         f.readline()
-                    return lab_maintenance.live_output(
+                    events = lab_maintenance.live_output(
                         project, [json.loads(line) for line in f.readlines()[-60:]]
+                    )
+                    return attach_admin_live_output(
+                        journal, events
                     )
             raise ValueError("Unknown project operation.")
         if action == "maintenance_ticket":
