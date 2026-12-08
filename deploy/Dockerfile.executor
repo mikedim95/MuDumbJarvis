@@ -1,0 +1,6 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY hermes-plugin/jarvis_lab /app/jarvis_lab
+USER 1000:1000
+CMD ["python", "-m", "jarvis_lab.executor", "serve"]

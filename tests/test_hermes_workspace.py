@@ -450,9 +450,10 @@ def test_systems_maintenance_delegation_and_receipts(tmp_path, monkeypatch):
         },
     )["employee"]
     spec = importlib.util.spec_from_file_location(
-        "jarvis_lab", ROOT / "hermes-plugin/jarvis_lab/__init__.py"
+        "jarvis_lab_workspace_fixture", ROOT / "hermes-plugin/jarvis_lab/__init__.py"
     )
     plugin = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, plugin)
     spec.loader.exec_module(plugin)
 
     def identity(caller, direct_worker=False):

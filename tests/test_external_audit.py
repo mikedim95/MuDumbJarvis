@@ -1,4 +1,6 @@
 import importlib.util
+import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +15,7 @@ spec = importlib.util.spec_from_file_location(
 )
 
 lab = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = lab
 spec.loader.exec_module(lab)
 
 
@@ -119,6 +122,13 @@ class ExternalAuditTests(unittest.TestCase):
                 lab.lab(self.request)
 
             exchange.assert_not_called()
+
+    def test_existing_request_id_prevents_duplicate_dispatch(self):
+        with patch.object(lab, "_lab_exchange", return_value={"exit_code": 0}) as exchange:
+            lab.lab(self.request, request_id="job-audit-id")
+            with self.assertRaises(sqlite3.IntegrityError):
+                lab.lab(self.request, request_id="job-audit-id")
+            exchange.assert_called_once_with(self.request)
 
 
 if __name__ == "__main__":

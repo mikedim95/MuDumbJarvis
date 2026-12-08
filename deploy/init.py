@@ -58,6 +58,8 @@ def main():
             server_config.with_name("server.local.example.yaml").read_text(),
         )
     PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for folder in ("jarvis-jobs", "jarvis-audit"):
+        (PROFILE / folder).mkdir(mode=0o700, exist_ok=True)
     (RUNTIME / "codex-shared").mkdir(mode=0o700, exist_ok=True)
     env_file = HERE / ".env"
     env = (

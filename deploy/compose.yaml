@@ -35,6 +35,37 @@ services:
       timeout: 5s
       start_period: 60s
     logging: {options: {max-size: 10m, max-file: '3'}}
+  jarvis-executor:
+    build: {context: .., dockerfile: deploy/Dockerfile.executor}
+    image: jarvis-command-center:executor
+    container_name: jarvis-executor
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    volumes:
+      - type: bind
+        source: ../.runtime/hermes/jarvis-jobs
+        target: /opt/data/jarvis-jobs
+        bind: {create_host_path: false}
+      - type: bind
+        source: ../.runtime/hermes/jarvis-audit
+        target: /opt/data/jarvis-audit
+        bind: {create_host_path: false}
+      - type: volume
+        source: kali-home
+        target: /run/jarvis-lab
+        read_only: true
+        volume: {subpath: .jarvis-hermes/work, nocopy: true}
+    healthcheck:
+      test: [CMD, python, -m, jarvis_lab.executor, health]
+      interval: 5s
+      timeout: 8s
+      start_period: 10s
+    logging: {options: {max-size: 10m, max-file: '3'}}
   jarvis:
     build: {context: .., dockerfile: deploy/Dockerfile.jarvis}
     image: jarvis-command-center:hud-hermes

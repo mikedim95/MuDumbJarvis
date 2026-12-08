@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 
@@ -16,6 +17,7 @@ spec = importlib.util.spec_from_file_location(
 )
 
 lab = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = lab
 spec.loader.exec_module(lab)
 
 

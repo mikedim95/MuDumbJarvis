@@ -13,6 +13,6 @@ until docker exec kali-cli-sandbox test -S /home/kali/.jarvis-hermes/control/lab
   fi
   sleep 1
 done
-docker compose build jarvis
+docker compose build jarvis jarvis-executor
 docker compose up -d --wait --wait-timeout 150
 exec python3 init.py --refresh-prompt
