@@ -25,7 +25,13 @@
     const c = worker?.last_command;
     if (!c) return '';
     const arg = c.target || (c.path === '.' || c.path === '/' ? '' : c.path);
-    return [c.command,arg].filter(Boolean).join(' ') + (c.exit_code == null ? '' : ' · Exit ' + c.exit_code);
+    const duration = Number.isFinite(c.duration_ms)
+      ? ' · ' + (c.duration_ms / 1000).toFixed(3) + 's'
+      : '';
+    const timeout = c.timed_out ? ' · Timeout' : '';
+    return [c.command,arg].filter(Boolean).join(' ')
+      + (c.exit_code == null ? '' : ' · Exit ' + c.exit_code)
+      + duration + timeout;
   }
   function activityButton(agent) {
     const trigger = button('>_', () => {

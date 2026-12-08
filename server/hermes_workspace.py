@@ -340,7 +340,11 @@ def routes(auth, hermes):
         last_commands = {
             event["worker_session"]: {
                 key: event.get(key)
-                for key in ("command", "target", "path", "exit_code")
+                for key in (
+                    "command", "target", "path",
+                    "exit_code", "duration_ms",
+                    "execution_id", "timed_out"
+                )
             }
             for event in events
             if event.get("worker_session") and event.get("command")

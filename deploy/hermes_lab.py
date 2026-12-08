@@ -357,8 +357,14 @@ def systems_admin(record, req, journal):
 
     cwd = HOME_DIR / record["folder"]
 
+    execution_id = str(uuid4())
+    started_at = time.time()
+    started_monotonic = time.monotonic()
+
     entry = {
-        "time": time.time(),
+        "execution_id": execution_id,
+        "time": started_at,
+        "started_at": started_at,
         "uid": 0,
         "gid": os.getegid(),
         "action": "command",
@@ -405,7 +411,16 @@ def systems_admin(record, req, journal):
         output.seek(max(0, size - 32000))
         text = output.read().decode(errors="replace")
 
+    finished_at = time.time()
+    duration_ms = round(
+        (time.monotonic() - started_monotonic) * 1000, 3
+    )
+
     result = {
+        "execution_id": execution_id,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_ms": duration_ms,
         "container": "kali-cli-sandbox",
         "uid": 0,
         "cwd": str(cwd),
@@ -419,7 +434,10 @@ def systems_admin(record, req, journal):
     entry.update(
         exit_code=result["exit_code"],
         result=text[-2200:],
-        finished_at=time.time(),
+        finished_at=finished_at,
+        duration_ms=duration_ms,
+        timed_out=result["timed_out"],
+        truncated=result["truncated"],
     )
     audit()
 
@@ -537,9 +555,31 @@ def dispatch(surface, req):
             )
         if action == "admin":
             if surface != "work" or lab_uid(project, req) != 0:
-                raise PermissionError(
+                message = (
                     "Administrative execution requires an assigned Systems worker."
                 )
+
+                denied = {
+                    "time": time.time(),
+                    "request_id": str(uuid4()),
+                    "action": "admin_denied",
+                    "mode": "authorization",
+                    "worker_session": req.get("worker_session"),
+                    "command": str(req.get("command", ""))[:1000],
+                    "policy_denied": True,
+                    "executed": False,
+                    "uid": None,
+                    "exit_code": None,
+                    "result": message,
+                }
+
+                with journal.open("a") as trace:
+                    fcntl.flock(trace, fcntl.LOCK_EX)
+                    trace.write(json.dumps(denied) + "\n")
+                    trace.flush()
+
+                raise PermissionError(message)
+
             return systems_admin(record, req, journal)
 
         if action not in ("info", "read", "write", "list", "mkdir", "command"):

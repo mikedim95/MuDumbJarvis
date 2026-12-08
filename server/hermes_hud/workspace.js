@@ -402,12 +402,110 @@ function showLabActivity(getWorkerIds, employee, projectId = scope()) {
   return liveDetails(employee ? employee + ' · Lab activity' : 'Lab activity','projects/' + projectId + '/activity',(body,{events}) => {
   const workers = getWorkerIds?.();
   const visible = workers ? events.filter(ev => workers.has(ev.worker_session)) : events;
-  for (const ev of [...visible].reverse()) {
+  const executions = new Map();
+  const activity = [];
+
+  for (const ev of visible) {
+    if (ev.execution_id) {
+      executions.set(ev.execution_id, ev);
+    } else {
+      activity.push(ev);
+    }
+  }
+
+  activity.push(...executions.values());
+
+  activity.sort(
+    (a, b) => (b.finished_at || b.time) -
+              (a.finished_at || a.time)
+  );
+
+  for (const ev of activity) {
     const row = node('article');
+    row.classList.add('lab-event');
+
+    const state = ev.policy_denied ? 'denied'
+      : ev.timed_out ? 'timeout'
+      : ev.exit_code === 0 ? 'success'
+      : ev.exit_code != null ? 'failed'
+      : ev.execution_id ? 'running'
+      : 'neutral';
+
+    row.dataset.state = state;
     const label = ev.target || (ev.action === 'maintenance' || (ev.path === '.' && ev.command) ? '' : ev.path);
     row.append(node('small',new Date(ev.time*1000).toLocaleTimeString()),node('div',[ev.command || ev.action,label].filter(Boolean).join(' ')),node('pre',ev.result));
     if (ev.argv) row.insertBefore(node('code',ev.argv.join(' ')),row.lastChild);
-    if (ev.exit_code != null) row.append(node('small','Exit ' + ev.exit_code));
+    const metadata = [];
+
+    if (ev.policy_denied) {
+      metadata.push('DENIED');
+    } else {
+      if (ev.uid != null) metadata.push('UID ' + ev.uid);
+
+      if (ev.exit_code != null) {
+        metadata.push('Exit ' + ev.exit_code);
+      } else if (ev.execution_id) {
+        metadata.push('Running / completion pending');
+      }
+
+      if (Number.isFinite(ev.duration_ms)) {
+        metadata.push(
+          (ev.duration_ms / 1000).toFixed(3) + 's'
+        );
+      }
+
+      if (ev.timed_out) metadata.push('Timeout');
+      if (ev.truncated) metadata.push('Output truncated');
+    }
+
+    const footer = node('div', '', 'lab-event-footer');
+
+    if (ev.policy_denied) {
+      footer.append(
+        node('span', 'ACCESS DENIED', 'lab-status'),
+        node('span', 'Not executed', 'lab-muted')
+      );
+    } else {
+      if (ev.uid != null) {
+        footer.append(node(
+          'span',
+          ev.uid === 0 ? 'UID 0 · ROOT' : 'UID ' + ev.uid,
+          ev.uid === 0 ? 'lab-root' : 'lab-muted'
+        ));
+      }
+
+      if (ev.exit_code != null) {
+        footer.append(node(
+          'span', 'Exit ' + ev.exit_code, 'lab-status'
+        ));
+      } else if (ev.execution_id) {
+        footer.append(node(
+          'span', 'RUNNING', 'lab-status'
+        ));
+      }
+
+      if (ev.timed_out) {
+        footer.append(node(
+          'span', 'TIMEOUT', 'lab-status'
+        ));
+      }
+
+      if (ev.truncated) {
+        footer.append(node(
+          'span', 'OUTPUT TRUNCATED', 'lab-muted'
+        ));
+      }
+
+      if (Number.isFinite(ev.duration_ms)) {
+        footer.append(node(
+          'span',
+          (ev.duration_ms / 1000).toFixed(3) + 's',
+          'lab-duration'
+        ));
+      }
+    }
+
+    if (footer.childNodes.length) row.append(footer);
     body.append(row);
   }
   if (!visible.length) body.append(node('p','No commands or file operations yet.'));
