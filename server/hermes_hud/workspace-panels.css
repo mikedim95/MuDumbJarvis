@@ -1,8 +1,8 @@
-/* Workspace and agents are independent columns on the left. */
+/* Workspace navigation sits on the left and agents on the right. */
 body:not(.ai-minimal) :is(#workspaceControls,#workspaceBackdrop,#agentsRail) { display:none; }
 body.ai-minimal[data-workspace="true"] { --workspace-rail:clamp(220px,19vw,268px); --agents-rail:clamp(220px,19vw,268px); }
 body.ai-minimal[data-workspace="true"] #center {
-  grid-template-columns:var(--workspace-rail) var(--agents-rail) minmax(0,1fr);
+  grid-template-columns:var(--workspace-rail) minmax(0,1fr) var(--agents-rail);
   grid-template-rows:40px minmax(0,1fr); position:relative;
 }
 body.ai-minimal[data-left-panel="closed"] { --workspace-rail:0px; }
@@ -32,11 +32,11 @@ body.ai-minimal[data-workspace="true"] #generalNav {
   min-width:0; overflow:auto; border-right:1px solid var(--line); box-shadow:none;
 }
 body.ai-minimal[data-workspace="true"] #workspaceMain {
-  grid-area:2 / 3; min-width:0; padding-inline:clamp(16px,3vw,48px);
+  grid-area:2 / 2; min-width:0; padding-inline:clamp(16px,3vw,48px);
 }
 body.ai-minimal[data-workspace="true"] #agentsRail {
-  grid-area:2 / 2; display:flex; flex-direction:column; min-width:0; min-height:0;
-  border-right:1px solid var(--line); background:var(--rail); overflow:hidden;
+  grid-area:2 / 3; display:flex; flex-direction:column; min-width:0; min-height:0;
+  border-left:1px solid var(--line); background:var(--rail); overflow:hidden;
 }
 body.ai-minimal[data-workspace="true"] :is(#generalNav,#agentsRail)[aria-hidden="true"] { visibility:hidden; pointer-events:none; border:0; }
 body.ai-minimal[data-workspace="true"] #agentsRail #agentsPanel:not([hidden]) {
@@ -61,9 +61,11 @@ body.ai-minimal[data-workspace="true"] #agentsRail #agentsPanel:not([hidden]) {
   body.ai-minimal[data-workspace="true"] { --workspace-rail:0px; --agents-rail:0px; }
   body.ai-minimal[data-workspace="true"] #generalNav,
   body.ai-minimal[data-workspace="true"] #agentsRail {
-    grid-area:auto; position:absolute; z-index:22; top:40px; bottom:0; left:0; right:auto;
+    grid-area:auto; position:absolute; z-index:22; top:40px; bottom:0;
     width:min(300px,85vw); box-shadow:0 8px 32px #0008;
   }
+  body.ai-minimal[data-workspace="true"] #generalNav { left:0; right:auto; }
+  body.ai-minimal[data-workspace="true"] #agentsRail { right:0; left:auto; }
   body.ai-minimal[data-workspace="true"] #workspaceMain { padding-inline:14px; }
   #workspaceBackdrop:not([hidden]) { display:block; position:absolute; z-index:20; inset:40px 0 0; background:#0007; }
 }

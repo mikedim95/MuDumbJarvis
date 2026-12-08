@@ -1,10 +1,10 @@
 # JARVIS
 
-JARVIS is the master orchestrator in Chat, General, and Projects. Hermes handles conversations, approvals, and delegation. JARVIS answers directly when it can, uses tools for deterministic work, and delegates when a task benefits from independent work or verification. [Master orchestrator system prompt](deploy/hermes.SOUL.md)
+JARVIS is the master orchestrator for conversations and projects. Hermes handles conversations, approvals, and delegation. JARVIS answers directly when it can, uses tools for deterministic work, and delegates when a task benefits from independent work or verification. [Master orchestrator system prompt](deploy/hermes.SOUL.md)
 
 Start the dashboard with `deploy/start.sh` and open <http://localhost:8765/hud/>. The Hermes profile and provider login live under `.runtime/hermes` and `.runtime/codex-shared`.
 
-The left sidebar puts **Cron jobs** and **Knowledge** above **Projects**, with **Chat**, **General**, and other conversations below. **Projects → New Project** asks for a name and opens a chat. Hermes and its delegated workers use the corresponding directory under `/home/kali` in the running `kali-cli-sandbox` container. The left-hand **Agents** panel lists agents and their live status. In a project, it shows the deployed agents, and the terminal button opens that agent’s commands and output. Systems runs its project tools as the Kali container’s root user. Ask it to verify its identity with `id` or to update and upgrade the installed packages. Deleting a project erases its folder and conversations.
+The left sidebar puts **Cron jobs** and **Knowledge** above **Projects**, with named conversations below. The **+** beside **Projects** asks for a name and opens a project chat. Hermes and its delegated workers use the corresponding directory under `/home/kali` in the running `kali-cli-sandbox` container. The right-hand **Agents** panel lists agents and their live status. In a project, it shows the deployed agents, and the terminal button opens that agent’s commands and output. Systems runs its project tools as the Kali container’s root user. Ask it to verify its identity with `id` or to update and upgrade the installed packages. Deleting a project erases its folder and conversations.
 
 The Compose deployment runs the dashboard and the Hermes gateway. A user service runs the project file service inside the existing Kali container. The Kali home volume is named `kali-cli-sandbox-home`. See [runtime and project storage](docs/RUNTIME_ISOLATION.md).
 

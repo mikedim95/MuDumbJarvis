@@ -5,8 +5,8 @@
 <main id="center">
     <div id="workspaceControls" aria-label="Side panels">
       <button id="generalSidebarToggle" class="rail-toggle" aria-controls="generalNav" aria-expanded="true" aria-label="Hide workspace sidebar" title="Hide workspace sidebar" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="rail-shade" d="M4 5h4v14H4z"/></svg></button>
-      <button id="agentsSidebarToggle" class="rail-toggle" aria-controls="agentsRail" aria-expanded="true" aria-label="Hide agents sidebar" title="Hide agents sidebar" type="button">Agents</button>
       <h2 id="workspaceScopeTitle" tabindex="-1"></h2>
+      <button id="agentsSidebarToggle" class="rail-toggle" aria-controls="agentsRail" aria-expanded="true" aria-label="Hide agents sidebar" title="Hide agents sidebar" type="button">Agents</button>
     </div>
     <div id="workspaceBackdrop" hidden></div>
 <nav id="generalNav" aria-label="Workspace">
@@ -17,7 +17,7 @@
   </div>
   <section class="sidebar-section" aria-labelledby="sidebarProjectsHeading">
     <div class="rail-heading">
-      <h2 id="sidebarProjectsHeading"><button id="projectsModeBtn" class="sidebar-link" type="button">Projects</button></h2>
+      <h2 id="sidebarProjectsHeading">Projects</h2>
       <button id="sidebarNewProjectBtn" class="sidebar-icon" type="button" title="New project" aria-label="New project">+</button>
     </div>
     <ul id="sidebarProjects"></ul>
@@ -32,16 +32,13 @@
       <h2 id="sidebarChatsHeading">Chats</h2>
       <button id="newConversation" class="sidebar-icon" type="button" title="New conversation" aria-label="New conversation">+</button>
     </div>
-    <button id="directModeBtn" class="sidebar-link" type="button">Chat</button>
-    <button id="generalModeBtn" class="sidebar-link" type="button">General</button>
     <div id="threads"></div>
     <p id="sidebarChatStatus" class="sidebar-status" role="status"></p>
   </section>
 </nav>
 <div id="workspaceMain">
-<section id="projectBrowser" hidden><div class="heading"><h1>Projects</h1><button class="primary" id="newProjectBtn">New Project</button></div><p role="status" id="projectListStatus"></p><ul id="projectList"></ul></section>
 <section id="workspace" hidden>
-<div id="chat"><div class="chat-heading"><button id="projectBackBtn" hidden>← Projects</button><div id="projectFolder"></div></div>
+<div id="chat"><div class="chat-heading" id="projectFolder" hidden></div>
 <div id="administratorFeed" role="log" aria-label="Conversation" aria-live="polite"></div>
 <form id="administratorForm"><p id="administratorStatus" role="status"></p><div class="composer"><textarea id="administratorInput" rows="2" maxlength="20000" aria-label="Message" placeholder="Message JARVIS…"></textarea><button class="primary" id="administratorSend" type="submit">Send</button></div>
 <div id="runActions" hidden><button id="stopRun" type="button">Stop</button><span id="approval" hidden><button id="allow" type="button">Approve once</button><button id="deny" type="button">Deny</button></span></div></form></div></section>

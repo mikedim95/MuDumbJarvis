@@ -1,10 +1,10 @@
 'use strict';
 
 const el = id => document.getElementById(id);
-const state = {project: null, thread: 'default', view: '', version: 0, pendingDelete: null};
+const state = {project: null, thread: 'default', version: 0, pendingDelete: null};
 const scope = () => state.project?.id || '';
 const key = type => ['jarvis-hermes', type, scope(), state.thread].join(':');
-const sameView = version => version === state.version && state.view === 'chat';
+const sameView = version => version === state.version;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -18,7 +18,7 @@ let pollVersion = 0;
 let labTimer = null;
 let labVersion = 0;
 let projectsVersion = 0;
-let generalThreadsRequest = null;
+let conversationListRequest = null;
 
 function node(tag, content, cls) {
   const n = document.createElement(tag);
@@ -33,6 +33,11 @@ function button(label, action, cls) {
   return b;
 }
 function notice(text) { el('notice').textContent = text || ''; }
+function setWorkspaceTitle(title) {
+  const heading = el('workspaceScopeTitle');
+  heading.textContent = title;
+  heading.title = title;
+}
 function getSaved(k) {
   try { return JSON.parse(localStorage.getItem(k)); } catch { return null; }
 }
@@ -56,13 +61,11 @@ function query(thread) {
   if (thread) q.set('conversation_id', thread);
   return q.size ? '?' + q : '';
 }
-function mode(view) {
-  state.view = view;
+function beginConversation() {
   ++state.version;
   ++pollVersion;
   notice('');
-  el('workspace').hidden = view !== 'chat';
-  el('projectBrowser').hidden = view !== 'projects';
+  el('workspace').hidden = false;
   el('projectConversations').hidden = !scope();
   el('labActivityBtn').hidden = !scope();
   updateNavigation();
@@ -71,14 +74,10 @@ function mode(view) {
 }
 function updateNavigation() {
   const projectId = scope();
-  const globalChat = state.view === 'chat' && !projectId;
-  el('directModeBtn').setAttribute('aria-current', String(globalChat && state.thread === 'direct'));
-  el('generalModeBtn').setAttribute('aria-current', String(globalChat && state.thread === 'default'));
-  el('projectsModeBtn').setAttribute('aria-current', String(state.view === 'projects'));
   for (const link of el('sidebarProjects').querySelectorAll('[data-project-id]')) {
     link.setAttribute('aria-current', String(link.dataset.projectId === projectId));
   }
-  for (const [id, active] of [['threads', globalChat], ['projectThreads', !!projectId]]) {
+  for (const [id, active] of [['threads', !projectId], ['projectThreads', !!projectId]]) {
     for (const link of el(id).children) {
       link.setAttribute('aria-current', String(active && link.dataset.threadId === state.thread));
     }
@@ -114,7 +113,7 @@ function renderThreadLinks(id, list, project) {
   const rail = el(id);
   const focused = rail.contains(document.activeElement) ? document.activeElement.dataset.threadId : null;
   rail.replaceChildren(...list.map(thread => {
-    const link = button(thread.title, () => openChat(project, thread.id), 'sidebar-link');
+    const link = button(thread.title, () => openChat(project, thread.id, thread.title), 'sidebar-link');
     link.dataset.threadId = thread.id;
     link.title = thread.title;
     return link;
@@ -122,40 +121,40 @@ function renderThreadLinks(id, list, project) {
   updateNavigation();
   if (focused) [...rail.children].find(link => link.dataset.threadId === focused)?.focus({preventScroll: true});
 }
-function loadGeneralThreads() {
-  if (!generalThreadsRequest) {
-    generalThreadsRequest = api('admin/conversations').then(data => {
-      renderThreadLinks('threads', data.conversations.filter(thread => thread.id !== data.default_id && thread.id !== 'direct'), null);
+function loadStandaloneConversations() {
+  if (!conversationListRequest) {
+    conversationListRequest = api('admin/conversations').then(data => {
+      renderThreadLinks('threads', data.conversations, null);
       el('sidebarChatStatus').textContent = '';
       return data;
     }).catch(error => {
       el('sidebarChatStatus').textContent = error.message;
       throw error;
-    }).finally(() => { generalThreadsRequest = null; });
+    }).finally(() => { conversationListRequest = null; });
   }
-  return generalThreadsRequest;
+  return conversationListRequest;
 }
 async function threads(version, requested) {
   const project = state.project;
-  const data = await (project ? api('admin/conversations' + query()) : loadGeneralThreads());
+  const data = await (project ? api('admin/conversations' + query()) : loadStandaloneConversations());
   if (!sameView(version)) return;
-  const thread = data.conversations.find(thread => thread.id === requested);
+  const thread = data.conversations.find(thread => thread.id === requested) ||
+    data.conversations.find(thread => thread.id === data.default_id);
   state.thread = thread?.id || data.default_id;
   if (project) renderThreadLinks('projectThreads', data.conversations, project);
-  else el('workspaceScopeTitle').textContent = state.thread === 'direct' ? 'Chat' :
-    state.thread === data.default_id ? 'General' : thread.title;
+  else setWorkspaceTitle(thread ? 'Convo: ' + thread.title : '');
   updateNavigation();
 }
-async function openChat(project = null, requested) {
+async function openChat(project = null, requested, title = '') {
   if (state.project?.id !== project?.id) el('projectThreads').replaceChildren();
   state.project = project;
   state.thread = requested || localStorage.getItem('jarvis-hermes-thread:' + scope()) || 'default';
-  el('workspaceScopeTitle').textContent = project?.name || 'General';
-  const version = mode('chat');
+  setWorkspaceTitle(project ? 'Project: ' + project.name : title && 'Convo: ' + title);
+  const version = beginConversation();
   controls(false);
   el('administratorSend').disabled = true;
   el('projectFolder').textContent = project ? '/home/kali/' + project.folder : '';
-  el('projectBackBtn').hidden = !project;
+  el('projectFolder').hidden = !project;
   renderMessages([]);
   await threads(version, state.thread);
   if (!sameView(version)) return;
@@ -188,57 +187,65 @@ function confirmProjectDeletion(project) {
   el('cancelDelete').focus();
 }
 function renderProjects(projects) {
-  el('projectList').replaceChildren(...projects.map(project => {
-    const row = node('li');
-    const open = button('', () => openChat(project), 'project-list-item');
-    open.append(node('strong', project.name), node('small', '/home/kali/' + project.folder));
-    row.append(open, button('Delete', () => confirmProjectDeletion(project)));
-    return row;
-  }));
   el('sidebarProjects').replaceChildren(...projects.map(project => {
     const row = node('li', null, 'sidebar-project');
     const open = button(project.name, () => openChat(project), 'sidebar-link');
     open.dataset.projectId = project.id;
     open.title = project.name;
     const actions = node('div', null, 'sidebar-project-actions');
-    const create = button('+', () => newConversation(project, create), 'sidebar-icon');
-    const remove = button('Delete', () => confirmProjectDeletion(project));
-    create.title = 'New conversation in ' + project.name;
+    const options = node('details', null, 'sidebar-project-options');
+    const summary = node('summary', '⋯', 'sidebar-icon');
+    summary.title = 'Options for ' + project.name;
+    summary.setAttribute('aria-label', summary.title);
+    const menu = node('div', null, 'sidebar-project-menu');
+    const create = button('New conversation', () => {
+      options.open = false;
+      return newConversation(project, create);
+    });
+    const activity = button('Lab activity', () => {
+      options.open = false;
+      summary.focus();
+      return showLabActivity(null, '', project.id);
+    });
+    menu.append(create, activity);
+    options.append(summary, menu);
+    const remove = button('Delete', () => confirmProjectDeletion(project), 'sidebar-project-delete');
     remove.title = 'Delete project ' + project.name;
-    for (const action of [create, remove]) action.setAttribute('aria-label', action.title);
-    actions.append(create, remove);
+    remove.setAttribute('aria-label', remove.title);
+    actions.append(options, remove);
     row.append(open, actions);
     return row;
   }));
   updateNavigation();
 }
-function projectListStatus(message) {
-  el('projectListStatus').textContent = message;
-  el('sidebarProjectStatus').textContent = message;
-}
+document.addEventListener('click', event => {
+  for (const options of el('sidebarProjects').querySelectorAll('details[open]')) {
+    if (!options.contains(event.target)) options.open = false;
+  }
+});
+el('sidebarProjects').addEventListener('keydown', event => {
+  const options = event.target.closest('details[open]');
+  if (event.key === 'Escape' && options) {
+    options.open = false;
+    options.querySelector('summary').focus();
+    event.stopPropagation();
+  }
+});
 async function loadProjects() {
   const version = ++projectsVersion;
-  projectListStatus('Loading projects…');
+  const status = el('sidebarProjectStatus');
+  status.textContent = 'Loading projects…';
   try {
     const {projects} = await api('projects');
     if (version === projectsVersion) {
       renderProjects(projects);
-      projectListStatus(projects.length ? '' : 'No projects yet.');
+      status.textContent = projects.length ? '' : 'No projects yet.';
     }
     return projects;
   } catch (error) {
-    if (version === projectsVersion) projectListStatus(error.message);
+    if (version === projectsVersion) status.textContent = error.message;
     return null;
   }
-}
-function showProjects() {
-  state.project = null;
-  el('projectThreads').replaceChildren();
-  el('workspaceScopeTitle').textContent = 'Projects';
-  mode('projects');
-  el('workspaceScopeTitle').focus({preventScroll: true});
-  localStorage.setItem('jarvis-hermes-view', 'projects');
-  return loadProjects();
 }
 async function sendPending(p, version) {
   const storageKey = key('pending');
@@ -313,27 +320,21 @@ el('administratorInput').onkeydown = e => {
 function on(id, fn) {
   el(id).onclick = () => Promise.resolve(fn()).catch(e => notice(e.message));
 }
-on('directModeBtn', () => openChat(null,'direct'));
-on('generalModeBtn', () => openChat(null,'default'));
-on('projectsModeBtn', showProjects);
-on('projectBackBtn', showProjects);
 async function newConversation(project, control) {
   const version = state.version;
   control.disabled = true;
   try {
     const conversation = await api('admin/conversations', 'POST', {id: uuid(), mission_id: project?.id || null});
-    if (version === state.version) await openChat(project, conversation.id);
-    else if (!project) await loadGeneralThreads();
+    if (version === state.version) await openChat(project, conversation.id, conversation.title);
+    else if (!project) await loadStandaloneConversations();
   } finally { control.disabled = false; }
 }
 on('newConversation', () => newConversation(null, el('newConversation')));
-function showNewProjectDialog() {
+on('sidebarNewProjectBtn', () => {
   el('newProjectError').textContent = '';
   el('newProjectDialog').showModal();
   el('newProjectName').focus();
-}
-on('newProjectBtn', showNewProjectDialog);
-on('sidebarNewProjectBtn', showNewProjectDialog);
+});
 on('cancelNewProject', () => el('newProjectDialog').close());
 el('newProjectForm').onsubmit = async e => {
   e.preventDefault();
@@ -362,8 +363,7 @@ on('deleteProject', async () => {
     await api('projects/' + id,'DELETE');
     for (const k of Object.keys(localStorage)) if (k.startsWith('jarvis-hermes') && k.includes(id)) localStorage.removeItem(k);
     el('confirmDelete').close();
-    if (scope() === id) await showProjects();
-    else await loadProjects();
+    await Promise.all([loadProjects(), scope() === id ? openChat() : null]);
   } finally { el('deleteProject').disabled = false; }
 });
 async function decision(choice) {
@@ -398,8 +398,8 @@ async function liveDetails(title, path, render, interval) {
   }
   await refresh();
 }
-function showLabActivity(getWorkerIds, employee) {
-  return liveDetails(employee ? employee + ' · Lab activity' : 'Lab activity','projects/' + scope() + '/activity',(body,{events}) => {
+function showLabActivity(getWorkerIds, employee, projectId = scope()) {
+  return liveDetails(employee ? employee + ' · Lab activity' : 'Lab activity','projects/' + projectId + '/activity',(body,{events}) => {
   const workers = getWorkerIds?.();
   const visible = workers ? events.filter(ev => workers.has(ev.worker_session)) : events;
   for (const ev of [...visible].reverse()) {
@@ -415,7 +415,7 @@ function showLabActivity(getWorkerIds, employee) {
 }
 on('labActivityBtn', () => showLabActivity());
 on('knowledgeBtn', async () => {
-  const version = detail('General knowledge');
+  const version = detail('Knowledge');
   const {lessons} = await api('knowledge');
   if (version !== labVersion) return;
   for (const lesson of lessons) {
@@ -445,14 +445,12 @@ on('schedulesBtn', async () => {
 });
 async function start() {
   const view = localStorage.getItem('jarvis-hermes-view');
-  loadGeneralThreads().catch(() => {});
-  if (view === 'projects') return showProjects();
+  loadStandaloneConversations().catch(() => {});
   const projectList = loadProjects();
-  if (view && view !== 'general') {
+  if (view && !['general', 'projects'].includes(view)) {
     const projects = await projectList;
     const project = projects?.find(project => project.id === view);
     if (project) return openChat(project);
-    if (projects) return showProjects();
   }
   return openChat();
 }

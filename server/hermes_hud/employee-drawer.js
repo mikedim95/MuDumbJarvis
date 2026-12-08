@@ -15,7 +15,7 @@
   let generation = 0;
   let timer;
 
-  function project() { return state.view === 'chat' ? state.project : null; }
+  function project() { return state.project; }
   function visible() { return !document.hidden && document.body.dataset.rightPanel === 'open' && !el('unlock').open; }
   function matches(agent, worker) {
     if (agent.workerId) return agent.workerId === worker.id;
@@ -160,7 +160,7 @@
     }
     el('agentsHeading').textContent = mission ? 'Project agents' : 'Agents';
     const version=++generation;
-    if (!visible() || !state.view) return;
+    if (!visible() || !state.version) return;
     async function refresh() {
       try {
         const result=await api('team'+(mission?'?mission_id='+mission:''));

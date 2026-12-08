@@ -114,7 +114,7 @@ def conversation_list(scope):
     return {
         "default_id": default,
         "conversations": [
-            {"id": default, "title": "Project chat" if scope else "General chat"}
+            {"id": default, "title": "Project chat" if scope else "Main chat"}
         ]
         + ([] if scope else [{"id": "direct", "title": "Direct chat"}])
         + [

@@ -58,6 +58,11 @@ def test_chat_uses_native_sessions_and_reuses_retried_runs(monkeypatch, tmp_path
     app = FastAPI()
     app.include_router(workspace.routes(lambda: None, config))
     with TestClient(app) as client:
+        chats = client.get("/api/admin/conversations").json()
+        assert chats["conversations"][:2] == [
+            {"id": "default", "title": "Main chat"},
+            {"id": "direct", "title": "Direct chat"},
+        ]
         data = {"input": "hello", "request_id": str(uuid4()), "mission_id": project}
         one = client.post("/api/admin/chat", json=data)
         two = client.post("/api/admin/chat", json=data)
