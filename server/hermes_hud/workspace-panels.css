@@ -21,12 +21,6 @@ body.ai-minimal[data-workspace="true"] #workspaceControls .rail-toggle::before {
 body.ai-minimal[data-workspace="true"] #workspaceControls .rail-toggle:hover { color:var(--text); background:var(--raised); }
 #workspaceControls .rail-toggle:focus-visible { outline:2px solid #a6ded1; outline-offset:1px; }
 #workspaceControls .rail-toggle:disabled { opacity:.3; cursor:default; }
-body.ai-minimal[data-workspace="true"] #workspaceControls #agentsSidebarToggle {
-  width:auto; padding-inline:10px; font-size:13px;
-}
-body.ai-minimal[data-workspace="true"] #workspaceControls #agentsSidebarToggle[aria-expanded="true"] {
-  color:var(--text); background:var(--raised);
-}
 body.ai-minimal[data-workspace="true"] #generalNav {
   grid-area:2 / 1; display:flex; position:relative; inset:auto; width:auto; padding:16px 12px;
   min-width:0; overflow:auto; border-right:1px solid var(--line); box-shadow:none;
