@@ -20,7 +20,8 @@ from ollama_chat import (
 )
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 LOGS = Path(__file__).parent / "logs"
@@ -67,6 +68,58 @@ def project_io(action, **data):
     if not result["ok"]:
         raise HTTPException(result.get("status", 400), result["error"])
     return result["data"]
+
+
+async def activity_event_stream(
+    project, disconnected,
+    interval=0.75, heartbeat=10, lease=90
+):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + lease
+
+    previous = None
+    last_sent = loop.time()
+
+    while loop.time() < deadline:
+        if await disconnected():
+            return
+
+        try:
+            events = await asyncio.to_thread(
+                project_io,
+                "activity",
+                project=project
+            )
+        except (HTTPException, OSError, ValueError):
+            yield (
+                "event: activity-error\n"
+                'data: {"error":"Activity unavailable"}\n\n'
+            )
+            return
+
+        payload = json.dumps(
+            {"events": events},
+            ensure_ascii=True,
+            separators=(",", ":")
+        )
+
+        now = loop.time()
+
+        if payload != previous:
+            yield (
+                "event: activity\n"
+                "retry: 1500\n"
+                "data: " + payload + "\n\n"
+            )
+
+            previous = payload
+            last_sent = now
+
+        elif now - last_sent >= heartbeat:
+            yield ": heartbeat\n\n"
+            last_sent = now
+
+        await asyncio.sleep(interval)
 
 
 def db():
@@ -285,6 +338,23 @@ def routes(auth, hermes):
                 project_io, "activity", project=str(project)
             )
         }
+
+    @router.get("/projects/{project}/activity/stream")
+    async def project_activity_stream(
+        project: UUID,
+        request: Request
+    ):
+        return StreamingResponse(
+            activity_event_stream(
+                str(project),
+                request.is_disconnected
+            ),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+            }
+        )
 
     finished_runs = set()
 

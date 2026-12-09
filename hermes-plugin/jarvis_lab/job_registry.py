@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 
 JOB_DB = Path("/opt/data/jarvis-jobs/jobs.sqlite3")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_QUEUED = 32
 MAX_RECORDS = 2048
 MAX_OUTPUT_BYTES = 32000
@@ -73,6 +73,8 @@ def migrate(db):
             ("supervisor_id", "TEXT"),
             ("audit_request_id", "TEXT"),
             ("reconciled_at", "REAL"),
+            ("cancel_requested_at", "REAL"),
+            ("cancel_requested_by", "TEXT"),
             ("reconciliation_reference", "TEXT"),
         ):
             if name not in columns:
@@ -144,6 +146,10 @@ def public_job(row, include_result=False):
             "error", "audit_request_id", "reconciled_at",
         )
     }
+    if row["cancel_requested_at"] is not None:
+        result["cancel_requested_at"] = row["cancel_requested_at"]
+        result["cancel_requested_by"] = row["cancel_requested_by"]
+
     if include_result and row["receipt_json"]:
         result["result"] = json.loads(row["receipt_json"])
     return result
@@ -338,3 +344,81 @@ def read_live_output(db, job_id):
     result["truncated"] = bool(result["truncated"])
 
     return result
+
+
+
+def cancel_job(db, job_id, scope, supervisor=False):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+
+        row = db.execute("""
+            SELECT * FROM jobs
+            WHERE job_id=?
+              AND project_id=?
+              AND conversation=?
+              AND (? OR worker_session=?)
+        """, (
+            job_id, scope[0], scope[1],
+            int(supervisor), scope[2]
+        )).fetchone()
+
+        if row is None:
+            raise PermissionError(
+                "Job not found in this assignment"
+            )
+
+        if row["state"] not in ("queued", "running"):
+            return {
+                "job_id": job_id,
+                "state": row["state"],
+                "changed": False
+            }
+
+        now = time.time()
+        actor = scope[1] if supervisor else scope[2]
+
+        if (
+            row["state"] == "queued"
+            or row["dispatch_started_at"] is None
+        ):
+            db.execute("""
+                UPDATE jobs SET
+                    state='cancelled',
+                    finished_at=?,
+                    command=NULL,
+                    cancel_requested_at=?,
+                    cancel_requested_by=?
+                WHERE job_id=?
+            """, (now, now, actor, job_id))
+
+            return {
+                "job_id": job_id,
+                "state": "cancelled",
+                "executed": False
+            }
+
+        db.execute("""
+            UPDATE jobs SET
+                cancel_requested_at=COALESCE(
+                    cancel_requested_at, ?
+                ),
+                cancel_requested_by=COALESCE(
+                    cancel_requested_by, ?
+                )
+            WHERE job_id=?
+        """, (now, actor, job_id))
+
+        return {
+            "job_id": job_id,
+            "state": "cancellation_requested"
+        }
+
+
+def cancellation_requested(db, job_id, instance_id):
+    return db.execute("""
+        SELECT 1 FROM jobs
+        WHERE job_id=?
+          AND supervisor_id=?
+          AND state='running'
+          AND cancel_requested_at IS NOT NULL
+    """, (job_id, instance_id)).fetchone() is not None

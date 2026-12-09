@@ -18,6 +18,7 @@ function uuid() {
 }
 let pollVersion = 0;
 let labTimer = null;
+let labStream = null;
 let labVersion = 0;
 let projectsVersion = 0;
 let conversationListRequest = null;
@@ -432,8 +433,20 @@ on('stopRun', () => decision());
 on('allow', () => decision('once'));
 on('deny', () => decision('deny'));
 on('closeDetails', () => el('details').close());
-el('details').onclose = () => { ++labVersion; clearTimeout(labTimer); };
+el('details').onclose = () => {
+  ++labVersion;
+  clearTimeout(labTimer);
+  closeLabStream();
+};
+function closeLabStream() {
+  if (labStream) {
+    labStream.close();
+    labStream = null;
+  }
+}
+
 function detail(title) {
+  closeLabStream();
   ++labVersion;
   clearTimeout(labTimer);
   el('detailHeading').textContent = title;
@@ -456,8 +469,131 @@ async function liveDetails(title, path, render, interval) {
   }
   await refresh();
 }
+function liveEventDetails(title, path, render, interval) {
+  const version = detail(title);
+  const body = el('detailBody');
+  const dialog = el('details');
+
+  let fallbackActive = false;
+  let fallbackGeneration = 0;
+
+  const active = () =>
+    version === labVersion && dialog.open;
+
+  function display(result) {
+    if (!active()) return;
+
+    const scrollPosition = dialog.scrollTop;
+
+    body.replaceChildren();
+    render(body, result);
+
+    dialog.scrollTop = scrollPosition;
+  }
+
+  function stopFallback() {
+    fallbackActive = false;
+    ++fallbackGeneration;
+    clearTimeout(labTimer);
+  }
+
+  function startFallback() {
+    if (!active() || fallbackActive) return;
+
+    fallbackActive = true;
+    const generation = ++fallbackGeneration;
+
+    async function refresh() {
+      if (
+        !active() ||
+        !fallbackActive ||
+        generation !== fallbackGeneration
+      ) return;
+
+      try {
+        const result = await api(path);
+
+        if (
+          active() &&
+          fallbackActive &&
+          generation === fallbackGeneration
+        ) {
+          display(result);
+        }
+      } catch (error) {
+        if (
+          active() &&
+          generation === fallbackGeneration
+        ) {
+          body.textContent = error.message;
+        }
+      }
+
+      if (
+        active() &&
+        fallbackActive &&
+        generation === fallbackGeneration
+      ) {
+        labTimer = setTimeout(refresh, interval);
+      }
+    }
+
+    refresh();
+  }
+
+  if (!window.EventSource) {
+    startFallback();
+    return;
+  }
+
+  const source = new EventSource(
+    '/api/' + path + '/stream'
+  );
+
+  labStream = source;
+
+  source.onopen = () => {
+    if (!active()) {
+      source.close();
+      return;
+    }
+  };
+
+  source.addEventListener('activity', event => {
+    if (!active()) {
+      source.close();
+      return;
+    }
+
+    try {
+      const result = JSON.parse(event.data);
+
+      stopFallback();
+      display(result);
+    } catch (error) {
+      source.close();
+      startFallback();
+    }
+  });
+
+  source.addEventListener('activity-error', () => {
+    startFallback();
+  });
+
+  source.onerror = () => {
+    if (!active()) {
+      source.close();
+      return;
+    }
+
+    // EventSource reconnects automatically.
+    // Polling provides continuity meanwhile.
+    startFallback();
+  };
+}
+
 function showLabActivity(getWorkerIds, employee, projectId = scope()) {
-  return liveDetails(employee ? employee + ' · Lab activity' : 'Lab activity','projects/' + projectId + '/activity',(body,{events}) => {
+  return liveEventDetails(employee ? employee + ' · Lab activity' : 'Lab activity','projects/' + projectId + '/activity',(body,{events}) => {
   const workers = getWorkerIds?.();
   const visible = workers ? events.filter(ev => workers.has(ev.worker_session)) : events;
   const executions = new Map();
@@ -483,6 +619,7 @@ function showLabActivity(getWorkerIds, employee, projectId = scope()) {
     row.classList.add('lab-event');
 
     const state = ev.policy_denied ? 'denied'
+      : ev.cancelled ? 'timeout'
       : ev.timed_out ? 'timeout'
       : ev.exit_code === 0 ? 'success'
       : ev.exit_code != null ? 'failed'
@@ -549,7 +686,11 @@ function showLabActivity(getWorkerIds, employee, projectId = scope()) {
         ));
       }
 
-      if (ev.exit_code != null) {
+      if (ev.cancelled) {
+        footer.append(node(
+          'span', 'CANCELLED', 'lab-status'
+        ));
+      } else if (ev.exit_code != null) {
         footer.append(node(
           'span', 'Exit ' + ev.exit_code, 'lab-status'
         ));

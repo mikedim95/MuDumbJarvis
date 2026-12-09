@@ -408,3 +408,134 @@ def test_live_output_bounds_and_supervisor(jobs):
         assert registry.read_live_output(
             db, job_id
         )["sequence"] == 1
+
+
+def test_queued_cancellation(jobs):
+    lab, _, path, _, call, parent, sibling, executed = jobs
+
+    job_id = call(
+        "job_submit",
+        command="printf CANCEL_TEST"
+    )["job_id"]
+
+    assert "error" in call(
+        "job_cancel",
+        caller="ordinary",
+        job_id=job_id
+    )
+
+    assert "error" in call(
+        "job_cancel",
+        caller=sibling,
+        job_id=job_id
+    )
+
+    result = call(
+        "job_cancel",
+        caller=parent,
+        job_id=job_id
+    )
+
+    assert result["state"] == "cancelled"
+    assert result["executed"] is False
+
+    registry = lab.job_registry
+
+    with closing(registry.connect(path)) as db:
+        registry.start_supervisor(db, "current", "container")
+        assert registry.claim(db, "current") is None
+
+    assert executed == ["id -u"]
+
+
+def test_running_cancellation_receipt(jobs, monkeypatch):
+    lab, executor, path, _, call, parent, _, _ = jobs
+
+    job_id = call(
+        "job_submit",
+        command="sleep 30"
+    )["job_id"]
+
+    final = receipt(
+        output="PARTIAL OUTPUT",
+        exit_code=-9
+    )
+
+    final["cancelled"] = True
+
+    def exchange(request, *, on_progress=None):
+        response = call(
+            "job_cancel",
+            caller=parent,
+            job_id=job_id
+        )
+
+        assert response["state"] == "cancellation_requested"
+
+        assert on_progress({
+            "execution_id": final["execution_id"],
+            "result": "PARTIAL OUTPUT",
+            "output_bytes": 14,
+            "elapsed_ms": 1000,
+            "truncated": False
+        }) is True
+
+        return final
+
+    monkeypatch.setattr(lab, "_lab_exchange", exchange)
+
+    registry = lab.job_registry
+
+    with closing(registry.connect(path)) as db:
+        registry.start_supervisor(db, "current", "container")
+        executor.execute_job(
+            db, registry.claim(db, "current"), "current"
+        )
+
+    result = call(
+        "job_status",
+        caller=parent,
+        job_id=job_id
+    )
+
+    assert result["state"] == "cancelled"
+    assert result["result"]["cancelled"] is True
+    assert result["result"]["output"] == "PARTIAL OUTPUT"
+
+    repeated = call(
+        "job_cancel",
+        caller=parent,
+        job_id=job_id
+    )
+
+    assert repeated["changed"] is False
+
+
+def test_cancel_before_dispatch(jobs):
+    lab, _, path, _, call, parent, _, _ = jobs
+
+    job_id = call(
+        "job_submit",
+        command="printf SHOULD_NOT_EXECUTE"
+    )["job_id"]
+
+    registry = lab.job_registry
+
+    with closing(registry.connect(path)) as db:
+        registry.start_supervisor(db, "current", "container")
+
+        job = registry.claim(db, "current")
+
+        assert job["job_id"] == job_id
+
+        result = call(
+            "job_cancel",
+            caller=parent,
+            job_id=job_id
+        )
+
+        assert result["state"] == "cancelled"
+
+        assert not registry.begin_dispatch(
+            db, job_id, "current"
+        )

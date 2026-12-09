@@ -571,3 +571,128 @@ def test_failed_package_refresh_does_not_upgrade(tmp_path, monkeypatch):
         and result["exit_code"] == 100
         and "verification failed" in result["error"]
     )
+
+
+def test_activity_stream_sends_changed_snapshots(monkeypatch):
+    import asyncio
+
+    snapshots = iter([
+        [{"result": "FIRST"}],
+        [{"result": "FIRST"}],
+        [{"result": "FIRST\nSECOND"}],
+    ])
+
+    def project_io(action, **kwargs):
+        assert action == "activity"
+        assert kwargs["project"] == "test-project"
+        return next(snapshots)
+
+    monkeypatch.setattr(
+        workspace, "project_io", project_io
+    )
+
+    async def check():
+        async def disconnected():
+            return False
+
+        stream = workspace.activity_event_stream(
+            "test-project",
+            disconnected,
+            interval=0,
+            heartbeat=0
+        )
+
+        try:
+            first = await anext(stream)
+            heartbeat = await anext(stream)
+            second = await anext(stream)
+
+            assert "event: activity" in first
+            assert "FIRST" in first
+
+            assert heartbeat == ": heartbeat\n\n"
+
+            assert "event: activity" in second
+            assert "SECOND" in second
+
+        finally:
+            await stream.aclose()
+
+    asyncio.run(check())
+
+
+def test_activity_stream_stops_after_disconnect(monkeypatch):
+    import asyncio
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Disconnected stream accessed runtime")
+
+    monkeypatch.setattr(
+        workspace, "project_io", unexpected
+    )
+
+    async def check():
+        async def disconnected():
+            return True
+
+        stream = workspace.activity_event_stream(
+            "test-project", disconnected
+        )
+
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+
+    asyncio.run(check())
+
+
+def test_activity_stream_requires_authentication():
+    def deny():
+        raise HTTPException(401, "Authentication required")
+
+    config = type(
+        "Hermes", (),
+        {
+            "base": "http://hermes",
+            "headers": staticmethod(dict)
+        }
+    )
+
+    app = FastAPI()
+    app.include_router(workspace.routes(deny, config))
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/projects/" +
+            str(uuid4()) +
+            "/activity/stream"
+        )
+
+        assert response.status_code == 401
+
+
+def test_activity_stream_handles_runtime_failure(monkeypatch):
+    import asyncio
+
+    def unavailable(*args, **kwargs):
+        raise HTTPException(503, "Runtime unavailable")
+
+    monkeypatch.setattr(
+        workspace, "project_io", unavailable
+    )
+
+    async def check():
+        async def disconnected():
+            return False
+
+        stream = workspace.activity_event_stream(
+            "test-project", disconnected
+        )
+
+        event = await anext(stream)
+
+        assert "event: activity-error" in event
+
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
+
+    asyncio.run(check())

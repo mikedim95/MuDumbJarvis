@@ -344,6 +344,7 @@ def collect_admin_output(
     tail = bytearray()
     total = 0
     timed_out = False
+    cancelled = False
     started = time.monotonic()
     deadline = started + timeout
     next_update = started
@@ -365,9 +366,12 @@ def collect_admin_output(
         store(snapshot, live)
 
         if on_progress is not None:
-            on_progress(live)
+            return on_progress(live) is True
 
-    publish()
+        return False
+
+    if publish():
+        return "", 0, 130, False, True
 
     proc = subprocess.Popen(
         ["/bin/bash", "--noprofile", "--norc", "-c", command],
@@ -424,8 +428,24 @@ def collect_admin_output(
                         del tail[:-ADMIN_OUTPUT_LIMIT]
 
                 if now >= next_update:
-                    publish()
+                    cancellation = publish()
                     next_update = now + 0.25
+
+                    if cancellation and proc.poll() is None:
+                        delivered = False
+
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            delivered = True
+                        except ProcessLookupError:
+                            pass
+
+                        proc.wait()
+
+                        cancelled = (
+                            delivered
+                            and proc.returncode == -signal.SIGKILL
+                        )
 
                 if exited and not selector.get_map():
                     break
@@ -441,6 +461,7 @@ def collect_admin_output(
             total,
             124 if timed_out else proc.returncode,
             timed_out,
+            cancelled,
         )
 
     except BaseException:
@@ -544,7 +565,7 @@ def systems_admin(record, req, journal, on_progress=None):
     )
 
     try:
-        text, size, exit_code, timed_out = collect_admin_output(
+        text, size, exit_code, timed_out, cancelled = collect_admin_output(
             command, cwd, timeout, snapshot,
             on_progress=(
                 lambda live: on_progress({
@@ -578,6 +599,10 @@ def systems_admin(record, req, journal, on_progress=None):
         "output": text,
     }
 
+    if cancelled:
+        result["cancelled"] = True
+        entry["cancelled"] = True
+
     entry.update(
         exit_code=result["exit_code"],
         result=text[-2200:],
@@ -603,7 +628,7 @@ def dispatch(surface, req, *, on_progress=None):
             fcntl.LOCK_EX
             if (
                 surface == "control"
-                and action in ("create", "delete", "remember_hosts")
+                and action in ("create", "delete")
             )
             or (
                 surface == "work"
@@ -647,14 +672,24 @@ def dispatch(surface, req, *, on_progress=None):
                 hosts = named_hosts(req["text"])
                 if not hosts:
                     return {}
-                known = (
-                    json.loads(destinations.read_text())
-                    if destinations.exists()
-                    else {}
-                )
-                sid = req["conversation"]
-                known[sid] = list(dict.fromkeys(hosts + known.get(sid, [])))[:32]
-                store(destinations, known)
+                host_lock = RECORDS / (project + ".hosts.lock")
+
+                with host_lock.open("a") as guard:
+                    fcntl.flock(guard, fcntl.LOCK_EX)
+
+                    known = (
+                        json.loads(destinations.read_text())
+                        if destinations.exists()
+                        else {}
+                    )
+
+                    sid = req["conversation"]
+                    known[sid] = list(
+                        dict.fromkeys(hosts + known.get(sid, []))
+                    )[:32]
+
+                    store(destinations, known)
+
                 return {}
             if action == "activity":
                 if not journal.exists():
@@ -824,8 +859,24 @@ class Handler(socketserver.StreamRequestHandler):
                     )
                     self.wfile.flush()
 
+                    import select
+
+                    readable, _, _ = select.select(
+                        [self.request], [], [], 0
+                    )
+
+                    if readable:
+                        control = self.request.recv(1)
+
+                        if not control:
+                            disconnected = True
+                        elif control == b"C":
+                            return True
+
                 except OSError:
                     disconnected = True
+
+                return False
 
             if streaming:
                 data = dispatch(

@@ -237,5 +237,30 @@ class SystemsAdminTests(unittest.TestCase):
         )
 
 
+
+    def test_native_managed_cancellation(self):
+        import time
+
+        started = time.monotonic()
+
+        output, size, code, timed_out, cancelled = (
+            lab.collect_admin_output(
+                "printf FIRST; sleep 20; printf LAST",
+                self.folder,
+                30,
+                self.base / "cancel.json",
+                on_progress=lambda frame: (
+                    "FIRST" in frame["result"]
+                )
+            )
+        )
+
+        self.assertTrue(cancelled)
+        self.assertFalse(timed_out)
+        self.assertEqual(code, -9)
+        self.assertEqual(output, "FIRST")
+        self.assertLess(time.monotonic() - started, 5)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -243,6 +243,8 @@ def _lab_exchange(request, *, on_progress=None):
 
         sock.sendall(json.dumps(outgoing).encode() + b"\n")
 
+        cancel_sent = False
+
         with sock.makefile("rb") as stream:
             while True:
                 raw = stream.readline(2 * 1024 * 1024)
@@ -258,7 +260,12 @@ def _lab_exchange(request, *, on_progress=None):
                             "Unexpected progress frame"
                         )
 
-                    on_progress(result["data"])
+                    should_cancel = on_progress(result["data"])
+
+                    if should_cancel is True and not cancel_sent:
+                        sock.sendall(b"C")
+                        cancel_sent = True
+
                     continue
 
                 break
@@ -269,7 +276,7 @@ def _lab_exchange(request, *, on_progress=None):
 
 
 JOB_DB = job_registry.JOB_DB
-JOB_ACTIONS = {"job_submit", "job_status", "job_list"}
+JOB_ACTIONS = {"job_submit", "job_status", "job_list", "job_cancel"}
 
 
 def _jobs_db():
@@ -278,8 +285,8 @@ def _jobs_db():
 
 def job_request(request, *, supervisor=False):
     action = request["action"]
-    if supervisor and action not in ("job_status", "job_list"):
-        raise PermissionError("Supervisor access is read-only.")
+    if supervisor and action not in ("job_status", "job_list", "job_cancel"):
+        raise PermissionError("Supervisor cannot submit administrative jobs.")
 
     scope = (request["project"], request["conversation"], request.get("worker_session"))
     if not supervisor and not scope[2]:
@@ -334,6 +341,13 @@ def job_request(request, *, supervisor=False):
             FROM jobs WHERE project_id=? AND conversation=? AND (? OR worker_session=?)
         """
         parameters = (*scope[:2], int(supervisor), scope[2])
+        if action == "job_cancel":
+            job_id = str(UUID(str(request["job_id"])))
+            return job_registry.cancel_job(
+                db, job_id, scope,
+                supervisor=supervisor
+            )
+
         if action == "job_status":
             job_id = str(UUID(str(request["job_id"])))
             row = db.execute(
@@ -369,7 +383,7 @@ def workspace(args, session_id=None, task_id=None, **kwargs):
         requested_action = args.get("action")
 
         privileged = requested_action in ("admin", "job_submit")
-        monitoring = requested_action in ("job_status", "job_list")
+        monitoring = requested_action in ("job_status", "job_list", "job_cancel")
 
         root, source = root_session(
             caller, direct_worker=privileged
@@ -472,6 +486,7 @@ def team(args, session_id=None, task_id=None, **kwargs):
                     "For longer tasks, use kali_project action=job_submit with command and timeout. "
                     "Jobs are queued for the independent executor. If retrying submission, reuse the same job_id. "
                     "Use job_status with job_id to retrieve results, or job_list to list your jobs. "
+                    "Use job_cancel with job_id to request cancellation of an existing authorized job. "
                     "Never automatically retry a job with unknown outcome. "
                     "Use this capability for authorized system administration and package provisioning. "
                     "For assigned OS package maintenance, call kali_maintenance with action=start "
@@ -567,11 +582,11 @@ def register(ctx):
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["info", "list", "read", "write", "mkdir", "command", "admin", "job_submit", "job_status", "job_list"],
+                    "enum": ["info", "list", "read", "write", "mkdir", "command", "admin", "job_submit", "job_status", "job_list", "job_cancel"],
                 },
                 "job_id": {
                     "type": "string",
-                    "description": "Required for job_status. Optional UUID for idempotent job_submit retries."
+                    "description": "Required for job_status and job_cancel. Optional UUID for idempotent job_submit retries."
                 },
                 "path": {"type": "string"},
                 "target": {

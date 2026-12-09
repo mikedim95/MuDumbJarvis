@@ -61,6 +61,15 @@ def receipt_fields(response):
     output = response["output"].encode()
     receipt["output"] = output[-registry.MAX_OUTPUT_BYTES:].decode(errors="ignore")
     receipt["truncated"] = bool(response.get("truncated")) or len(output) > registry.MAX_OUTPUT_BYTES
+    if response.get("cancelled") is True:
+        if (
+            response["exit_code"] not in (-9, 130)
+            or response.get("timed_out")
+        ):
+            raise ValueError("Invalid cancellation receipt")
+
+        receipt["cancelled"] = True
+
     return receipt
 
 
@@ -82,6 +91,17 @@ def execute_job(db, job, instance_id):
                 job_id, type(exc).__name__
             )
 
+        try:
+            return registry.cancellation_requested(
+                db, job_id, instance_id
+            )
+        except sqlite3.Error:
+            LOG.warning(
+                "Cancellation state unavailable for %s",
+                job_id
+            )
+            return False
+
     try:
         receipt = receipt_fields(lab({
             "action": "admin",
@@ -102,7 +122,10 @@ def execute_job(db, job, instance_id):
             LOG.warning("Job %s has an uncertain outcome (%s).", job_id, type(exc).__name__)
         return
     state = (
-        "timed_out" if receipt["timed_out"] else "completed" if receipt["exit_code"] == 0 else "failed"
+        "cancelled" if receipt.get("cancelled")
+        else "timed_out" if receipt["timed_out"]
+        else "completed" if receipt["exit_code"] == 0
+        else "failed"
     )
     registry.finish(db, job_id, instance_id, state, receipt=receipt)
     LOG.info("Job %s reached %s.", job_id, state)

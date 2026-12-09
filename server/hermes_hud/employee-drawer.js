@@ -35,7 +35,9 @@
   }
   function activityButton(agent) {
     const trigger = button('>_', () => {
-      const ids = agent.id === jarvisId ? null : () => new Set(jobs.filter(w => matches(agent,w)).map(w => w.id));
+      const ids = agent.id === jarvisId
+        ? () => new Set([undefined, null])
+        : () => new Set(jobs.filter(w => matches(agent,w)).map(w => w.id));
       return showLabActivity(ids,agent.name);
     },'agent-terminal-open');
     trigger.dataset.agentId = agent.id;
@@ -94,11 +96,19 @@
     const last = tasks[0];
     const current = inProgress?.task || (agent.activity==='active' ? 'Responding to the owner.' :
       agent.activity==='waiting' ? 'Waiting for your decision.' : agent.activity==='queued' ? 'Queued in Hermes.' : 'No current assignment.');
-    details.append(block('Current work',current),block('Last activity',lastCommand(last) || last?.task || 'No recorded activity yet.'));
+    details.append(
+      block(agent.id === jarvisId ? 'Supervised work' : 'Current work', current),
+      block(
+        agent.id === jarvisId ? 'Last delegated activity' : 'Last activity',
+        lastCommand(last) || last?.task || 'No recorded activity yet.'
+      )
+    );
     if (tasks.length) {
       const group = node('details',null,'agent-group');
       group.open = !!expanded;
-      group.append(node('summary','Assignments'));
+      group.append(node('summary',
+        agent.id === jarvisId ? 'Supervised assignments' : 'Assignments'
+      ));
       for (const work of tasks) {
         const row = node('p',null,'agent-relation');
         row.append(node('strong',work.employee || 'Temporary worker'),node('span',work.task || 'Delegated work'),

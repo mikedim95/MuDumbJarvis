@@ -1,0 +1,29 @@
+services:
+  ollama-agent-proxy:
+    image: jarvis-command-center:hud-hermes
+    container_name: jarvis-ollama-agent
+    restart: unless-stopped
+    user: "1000:1000"
+    command:
+      - python
+      - -m
+      - uvicorn
+      - ollama_agent_proxy:app
+      - --app-dir
+      - /app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "11434"
+    volumes:
+      - ../server/ollama_agent_proxy.py:/app/ollama_agent_proxy.py:ro
+      - ../server/logs/ollama-forward:/run/ollama:ro
+    networks:
+      - agent-private
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
