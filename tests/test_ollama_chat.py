@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import socket
 import sys
 import time
 from uuid import uuid4
@@ -18,6 +19,11 @@ import ollama_chat
 MODEL = "local:test"
 
 
+def socket_file(path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+        endpoint.bind(str(path))
+
+
 def test_switch_providers_and_keep_conversation_history(tmp_path, monkeypatch):
     sessions = {}
     native_turns = []
@@ -25,10 +31,13 @@ def test_switch_providers_and_keep_conversation_history(tmp_path, monkeypatch):
     forward = tmp_path / "ollama-forward"
     forward.mkdir()
     (forward / "model").write_text(MODEL + "\n")
+    socket_file(forward / "api.sock")
 
     def hermes(request):
         path = request.url.path
         body = json.loads(request.content) if request.content else {}
+        if path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
         if path == "/api/sessions" and request.method == "POST":
             sessions[body["id"]] = []
             return httpx.Response(201, json={})
@@ -49,6 +58,8 @@ def test_switch_providers_and_keep_conversation_history(tmp_path, monkeypatch):
         raise AssertionError(path)
 
     def ollama(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
         assert request.url.path == "/api/chat"
         body = json.loads(request.content)
         assert body["model"] == MODEL and "tools" not in body
@@ -79,7 +90,9 @@ def test_switch_providers_and_keep_conversation_history(tmp_path, monkeypatch):
             assert receipt.status_code == 202, receipt.text
             return receipt.json()["run_id"]
 
-        assert client.get("/api/admin/models").json() == {"ollama": MODEL}
+        assert client.get("/api/admin/models").json() == {
+            "ollama": MODEL, "status": {"codex": "online", "ollama": "online"},
+        }
         assert send("First message") == "run_1"
         request_id = str(uuid4())
         local = send("Second message", request_id=request_id, inference="ollama")
@@ -132,13 +145,56 @@ def test_ollama_requires_authentication_and_configuration(tmp_path, monkeypatch)
             raise HTTPException(401)
 
     monkeypatch.setattr(workspace, "LOGS", tmp_path)
+    config = type("Hermes", (), {"base": "http://hermes", "headers": staticmethod(dict)})
+    real_client = httpx.AsyncClient
+    gateway = httpx.MockTransport(lambda request: httpx.Response(503))
+    monkeypatch.setattr(workspace.httpx, "AsyncClient", lambda **kw: real_client(transport=gateway, **kw))
     app = FastAPI()
-    app.include_router(workspace.routes(auth, None))
+    app.include_router(workspace.routes(auth, config))
     with TestClient(app) as client:
         turn = {"input": "hello", "request_id": str(uuid4()), "inference": "ollama"}
         assert client.get("/api/admin/models").status_code == 401
         assert client.post("/api/admin/chat", json=turn).status_code == 401
         assert client.get("/api/admin/models", headers={"authorization": "test"}).json() == {
-            "ollama": None,
+            "ollama": None, "status": {"codex": "offline", "ollama": "unconfigured"},
         }
         assert client.post("/api/admin/chat", headers={"authorization": "test"}, json=turn).status_code == 503
+
+
+def test_model_selection_requests_ssh_and_inference_uses_it_once(tmp_path, monkeypatch):
+    import asyncio
+
+    forward = tmp_path / "ollama-forward"
+    forward.mkdir()
+    request_file = forward / "ssh-request"
+    request_file.touch()
+    socket_file(forward / "api.sock")
+    chats = []
+
+    def transport(*, uds):
+        def backend(request):
+            if uds.endswith("/api.sock"):
+                raise httpx.ConnectError("Reverse forward disconnected")
+            assert uds == str(forward / "ssh.sock")
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": MODEL}]})
+            assert request.url.path == "/api/chat"
+            chats.append(json.loads(request.content))
+            return httpx.Response(200, json={"message": {"content": "SSH reply"}})
+
+        return httpx.MockTransport(backend)
+
+    monkeypatch.setattr(ollama_chat.httpx, "AsyncHTTPTransport", transport)
+    provider = ollama_chat.OllamaChat(tmp_path, None)
+
+    async def turn():
+        assert await provider.availability(MODEL) == "offline"
+        assert request_file.read_bytes() == b""
+        assert await provider.availability(MODEL, connect=True) == "offline"
+        assert request_file.read_bytes() == b"\n"
+        socket_file(forward / "ssh.sock")
+        assert await provider.availability(MODEL) == "online"
+        assert await provider.complete(MODEL, [], "hello") == "SSH reply"
+        assert len(chats) == 1
+
+    asyncio.run(turn())

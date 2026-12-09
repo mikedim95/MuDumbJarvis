@@ -38,10 +38,20 @@
 </nav>
 <div id="workspaceMain">
 <section id="workspace" hidden>
-<div id="chat"><div class="chat-heading" id="projectFolder" hidden></div>
+<div id="chat">
+<div class="chat-heading">
+  <div id="projectFolder" hidden></div>
+  <div id="chatModelControl" class="model-switch" role="radiogroup" aria-label="Model">
+    <input id="codexModel" name="chatInference" type="radio" value="codex" aria-describedby="codexModelState" checked>
+    <label for="codexModel"><span class="model-status" id="codexModelStatus" aria-hidden="true"></span>Codex</label>
+    <input id="ollamaModel" name="chatInference" type="radio" value="ollama" aria-describedby="ollamaModelState">
+    <label for="ollamaModel"><span class="model-status" id="ollamaModelStatus" aria-hidden="true"></span>Local Ollama</label>
+    <span id="codexModelState" hidden>Checking Codex gateway</span>
+    <span id="ollamaModelState" hidden>Checking Ollama connection</span>
+  </div>
+</div>
 <div id="administratorFeed" role="log" aria-label="Conversation" aria-live="polite"></div>
 <form id="administratorForm"><p id="administratorStatus" role="status"></p>
-<label id="chatModelControl" for="chatInference" hidden>Model <select id="chatInference"><option value="codex">Codex</option><option value="ollama">Local Ollama (chat)</option></select></label>
 <div class="composer"><textarea id="administratorInput" rows="2" maxlength="20000" aria-label="Message" placeholder="Message JARVIS…"></textarea><button class="primary" id="administratorSend" type="submit">Send</button></div>
 <div id="runActions" hidden><button id="stopRun" type="button">Stop</button><span id="approval" hidden><button id="allow" type="button">Approve once</button><button id="deny" type="button">Deny</button></span></div></form></div></section>
 </div>

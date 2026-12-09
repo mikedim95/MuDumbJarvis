@@ -182,12 +182,12 @@ def routes(auth, hermes):
             "status": "online",
             "models": result.get("data", []),
         }
-    async def native(method, path, body=None, *, headers=None, allow=()):
+    async def native(method, path, body=None, *, headers=None, allow=(), timeout=25):
         try:
             async with httpx.AsyncClient(
                 base_url=hermes.base,
                 headers={**hermes.headers(), **(headers or {})},
-                timeout=25,
+                timeout=timeout,
                 trust_env=False,
             ) as client:
                 r = await client.request(method, path, json=body)
@@ -435,9 +435,20 @@ def routes(auth, hermes):
                 raise HTTPException(409, "Conversation ID is already in use.")
         return {"id": str(body.id), "title": "New conversation"}
 
+    async def codex_availability():
+        try:
+            health = await native("GET", "/health", timeout=3)
+        except HTTPException:
+            return "offline"
+        return "online" if health.get("status") == "ok" else "offline"
+
     @router.get("/admin/models")
-    async def models():
-        return {"ollama": ollama.model()}
+    async def models(connect_ollama: bool = False):
+        model = ollama.model()
+        codex_state, ollama_state = await asyncio.gather(
+            codex_availability(), ollama.availability(model, connect=connect_ollama)
+        )
+        return {"ollama": model, "status": {"codex": codex_state, "ollama": ollama_state}}
 
     async def native_history(sid):
         data = (

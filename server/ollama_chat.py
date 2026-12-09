@@ -1,4 +1,4 @@
-"""Conversation turns sent over the operator's private Ollama forward."""
+"""Conversation turns sent over the operator's private Ollama forwards."""
 
 import asyncio
 from contextlib import closing
@@ -13,6 +13,8 @@ LOCAL_CONTEXT_PREFIX = "JARVIS_LOCAL_CHAT_CONTEXT:\n"
 MAX_CONTEXT_CHARS = 24000
 MAX_REPLY_CHARS = 16000
 INFERENCE_TIMEOUT = 180
+PROBE_TIMEOUT = 2
+SSH_START_TIMEOUT = 7
 
 
 def initialize(db):
@@ -69,6 +71,61 @@ class OllamaChat:
         except (OSError, UnicodeError):
             return None
         return name if name and len(name) <= 200 and not any(char.isspace() for char in name) else None
+
+    def client(self, socket, timeout):
+        return httpx.AsyncClient(
+            base_url="http://ollama",
+            transport=httpx.AsyncHTTPTransport(uds=str(socket)),
+            timeout=httpx.Timeout(timeout, connect=min(timeout, 5)),
+            trust_env=False,
+        )
+
+    async def connected_socket(self, model):
+        for name in ("api.sock", "ssh.sock"):
+            socket = self.directory / name
+            if not socket.is_socket():
+                continue
+            try:
+                async with asyncio.timeout(PROBE_TIMEOUT), self.client(socket, PROBE_TIMEOUT) as client:
+                    response = await client.get("/api/tags")
+                    response.raise_for_status()
+                    models = response.json().get("models", [])
+                    if any(row.get("name") == model for row in models):
+                        return socket
+            except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, TypeError):
+                continue
+        return None
+
+    def request_tunnel(self):
+        try:
+            # Closing the writable file signals the dedicated systemd user path.
+            with (self.directory / "ssh-request").open("r+b") as request:
+                request.write(b"\n")
+        except OSError:
+            return False
+        return True
+
+    async def availability(self, model, *, connect=False):
+        if not model:
+            return "unconfigured"
+        if await self.connected_socket(model):
+            return "online"
+        if connect:
+            self.request_tunnel()
+        return "offline"
+
+    async def inference_socket(self, model):
+        socket = await self.connected_socket(model)
+        if socket:
+            return socket
+        if not self.request_tunnel():
+            raise TimeoutError("Ollama forward unavailable")
+        async with asyncio.timeout(SSH_START_TIMEOUT):
+            while True:
+                await asyncio.sleep(.5)
+                socket = await self.connected_socket(model)
+                if socket:
+                    return socket
 
     def active(self, sid=None, scope=None):
         where, parameters = "", ()
@@ -143,11 +200,8 @@ class OllamaChat:
             *recent_messages(history),
             {"role": "user", "content": text},
         ]
-        transport = httpx.AsyncHTTPTransport(uds=str(self.directory / "api.sock"))
-        async with asyncio.timeout(INFERENCE_TIMEOUT), httpx.AsyncClient(
-            base_url="http://ollama", transport=transport,
-            timeout=httpx.Timeout(INFERENCE_TIMEOUT, connect=5), trust_env=False,
-        ) as client:
+        socket = await self.inference_socket(model)
+        async with asyncio.timeout(INFERENCE_TIMEOUT), self.client(socket, INFERENCE_TIMEOUT) as client:
             response = await client.post("/api/chat", json={
                 "model": model, "messages": messages, "stream": False, "think": False,
                 "options": {"num_ctx": 16384, "num_predict": 1024},

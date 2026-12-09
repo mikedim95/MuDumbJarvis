@@ -6,7 +6,8 @@ const scope = () => state.project?.id || '';
 const key = type => ['jarvis-hermes', type, scope(), state.thread].join(':');
 const sameView = version => version === state.version;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-let localModel = null;
+let localModel;
+let modelProbe = 0;
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -163,6 +164,7 @@ async function openChat(project = null, requested, title = '') {
   renderModelControl();
   await threads(version, state.thread);
   if (!sameView(version)) return;
+  refreshModels();
   localStorage.setItem('jarvis-hermes-view', project?.id || 'general');
   localStorage.setItem('jarvis-hermes-thread:' + scope(), state.thread);
   el('administratorInput').value = localStorage.getItem(key('draft')) || '';
@@ -308,7 +310,7 @@ el('administratorForm').onsubmit = async e => {
   const text = input.value.trim();
   if (!text || el('administratorSend').disabled) return;
   const old = pending();
-  const inference = el('chatInference').value;
+  const inference = el('ollamaModel').checked ? 'ollama' : 'codex';
   const p = old && (old.rid || old.text === text && (old.inference || 'codex') === inference) ?
     old : {id: uuid(), text, inference};
   localStorage.setItem(key('pending'), JSON.stringify(p));
@@ -321,15 +323,50 @@ el('administratorForm').onsubmit = async e => {
   await sendPending(p, state.version);
 };
 function renderModelControl() {
-  const select = el('chatInference');
-  select.value = localModel && localStorage.getItem(key('inference')) === 'ollama' ? 'ollama' : 'codex';
-  select.title = select.value === 'ollama' ? localModel : '';
-  el('chatModelControl').hidden = !localModel;
+  const local = el('ollamaModel');
+  local.disabled = localModel === null;
+  local.checked = !local.disabled && localStorage.getItem(key('inference')) === 'ollama';
+  el('codexModel').checked = !local.checked;
 }
-el('chatInference').onchange = e => {
-  localStorage.setItem(key('inference'), e.target.value);
-  renderModelControl();
+
+const modelStatus = {
+  codex: {online: 'Codex gateway reachable', offline: 'Codex gateway unreachable'},
+  ollama: {
+    online: 'Ollama reachable',
+    offline: 'Ollama unreachable. Selecting it requests the SSH forward.',
+    unconfigured: 'Ollama is not configured'
+  }
 };
+function renderModelStatus(model, status) {
+  const dot = el(model + 'ModelStatus');
+  const detail = modelStatus[model][status] || 'Status unavailable';
+  dot.dataset.state = status || 'unknown';
+  dot.parentElement.title = model === 'ollama' && localModel ? detail + ' · ' + localModel : detail;
+  el(model + 'ModelState').textContent = detail;
+}
+async function refreshModels() {
+  const probe = ++modelProbe;
+  const connection = el('ollamaModel').checked ? '?connect_ollama=true' : '';
+  try {
+    const data = await api('admin/models' + connection);
+    if (probe !== modelProbe) return;
+    localModel = data.ollama || null;
+    renderModelControl();
+    renderModelStatus('codex', data.status?.codex);
+    renderModelStatus('ollama', data.status?.ollama);
+  } catch {
+    if (probe !== modelProbe) return;
+    renderModelStatus('codex');
+    renderModelStatus('ollama');
+  }
+}
+el('chatModelControl').onchange = e => {
+  localStorage.setItem(key('inference'), e.target.value);
+  refreshModels();
+};
+setInterval(() => {
+  if (!document.hidden && !el('workspace').hidden && !el('unlock').open) refreshModels();
+}, 8000);
 el('administratorInput').oninput = e => localStorage.setItem(key('draft'), e.target.value);
 el('administratorInput').onkeydown = e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); el('administratorForm').requestSubmit(); }
@@ -599,10 +636,6 @@ on('schedulesBtn', async () => {
 });
 async function start() {
   const view = localStorage.getItem('jarvis-hermes-view');
-  api('admin/models').then(data => {
-    localModel = data.ollama || null;
-    renderModelControl();
-  }).catch(() => {});
   loadStandaloneConversations().catch(() => {});
   const projectList = loadProjects();
   if (view && !['general', 'projects'].includes(view)) {
