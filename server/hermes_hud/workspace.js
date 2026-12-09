@@ -6,6 +6,7 @@ const scope = () => state.project?.id || '';
 const key = type => ['jarvis-hermes', type, scope(), state.thread].join(':');
 const sameView = version => version === state.version;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let localModel = null;
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -88,7 +89,9 @@ function renderMessages(messages) {
   feed.replaceChildren();
   for (const m of messages) {
     const div = node('div', null, 'message ' + (m.role === 'user' ? 'user' : 'assistant'));
-    div.append(node('small', m.role === 'user' ? 'You' : 'JARVIS'), document.createTextNode(m.text));
+    const author = node('small', m.role === 'user' ? 'You' : m.model ? 'JARVIS · Local Ollama' : 'JARVIS');
+    if (m.model) author.title = m.model;
+    div.append(author, document.createTextNode(m.text));
     feed.append(div);
   }
   feed.scrollTop = feed.scrollHeight;
@@ -144,6 +147,7 @@ async function threads(version, requested) {
   if (project) renderThreadLinks('projectThreads', data.conversations, project);
   else setWorkspaceTitle(thread ? 'Convo: ' + thread.title : '');
   updateNavigation();
+  renderModelControl();
 }
 async function openChat(project = null, requested, title = '') {
   if (state.project?.id !== project?.id) el('projectThreads').replaceChildren();
@@ -156,6 +160,7 @@ async function openChat(project = null, requested, title = '') {
   el('projectFolder').textContent = project ? '/home/kali/' + project.folder : '';
   el('projectFolder').hidden = !project;
   renderMessages([]);
+  renderModelControl();
   await threads(version, state.thread);
   if (!sameView(version)) return;
   localStorage.setItem('jarvis-hermes-view', project?.id || 'general');
@@ -254,7 +259,7 @@ async function sendPending(p, version) {
   controls(true);
   try {
     if (!p.rid) {
-      const result = await api('admin/chat', 'POST', {input: p.text, request_id: p.id, mission_id: scope() || null, conversation_id: state.thread});
+      const result = await api('admin/chat', 'POST', {input: p.text, request_id: p.id, mission_id: scope() || null, conversation_id: state.thread, inference: p.inference || 'codex'});
       p.rid = result.run_id;
       localStorage.setItem(storageKey, JSON.stringify(p));
     }
@@ -303,7 +308,9 @@ el('administratorForm').onsubmit = async e => {
   const text = input.value.trim();
   if (!text || el('administratorSend').disabled) return;
   const old = pending();
-  const p = old && (old.rid || old.text === text) ? old : {id: uuid(), text};
+  const inference = el('chatInference').value;
+  const p = old && (old.rid || old.text === text && (old.inference || 'codex') === inference) ?
+    old : {id: uuid(), text, inference};
   localStorage.setItem(key('pending'), JSON.stringify(p));
   localStorage.removeItem(key('draft'));
   input.value = '';
@@ -312,6 +319,16 @@ el('administratorForm').onsubmit = async e => {
   el('administratorFeed').append(message);
   el('administratorFeed').scrollTop = el('administratorFeed').scrollHeight;
   await sendPending(p, state.version);
+};
+function renderModelControl() {
+  const select = el('chatInference');
+  select.value = localModel && localStorage.getItem(key('inference')) === 'ollama' ? 'ollama' : 'codex';
+  select.title = select.value === 'ollama' ? localModel : '';
+  el('chatModelControl').hidden = !localModel;
+}
+el('chatInference').onchange = e => {
+  localStorage.setItem(key('inference'), e.target.value);
+  renderModelControl();
 };
 el('administratorInput').oninput = e => localStorage.setItem(key('draft'), e.target.value);
 el('administratorInput').onkeydown = e => {
@@ -582,6 +599,10 @@ on('schedulesBtn', async () => {
 });
 async function start() {
   const view = localStorage.getItem('jarvis-hermes-view');
+  api('admin/models').then(data => {
+    localModel = data.ollama || null;
+    renderModelControl();
+  }).catch(() => {});
   loadStandaloneConversations().catch(() => {});
   const projectList = loadProjects();
   if (view && !['general', 'projects'].includes(view)) {

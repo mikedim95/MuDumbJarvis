@@ -4,7 +4,7 @@ WORKDIR /app
 RUN python -m venv /opt/venv
 COPY server/requirements-text.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
-COPY server/server.py server/hermes_workspace.py server/hermes_lab_client.py server/agent_config_lock.py /app/server/
+COPY server/server.py server/hermes_workspace.py server/hermes_lab_client.py server/agent_config_lock.py server/ollama_chat.py /app/server/
 COPY server/hermes_hud /app/server/hermes_hud
 COPY server/hud/portraits /app/server/hud/portraits
 USER 1000:1000

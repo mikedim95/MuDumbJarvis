@@ -40,7 +40,9 @@
 <section id="workspace" hidden>
 <div id="chat"><div class="chat-heading" id="projectFolder" hidden></div>
 <div id="administratorFeed" role="log" aria-label="Conversation" aria-live="polite"></div>
-<form id="administratorForm"><p id="administratorStatus" role="status"></p><div class="composer"><textarea id="administratorInput" rows="2" maxlength="20000" aria-label="Message" placeholder="Message JARVIS…"></textarea><button class="primary" id="administratorSend" type="submit">Send</button></div>
+<form id="administratorForm"><p id="administratorStatus" role="status"></p>
+<label id="chatModelControl" for="chatInference" hidden>Model <select id="chatInference"><option value="codex">Codex</option><option value="ollama">Local Ollama (chat)</option></select></label>
+<div class="composer"><textarea id="administratorInput" rows="2" maxlength="20000" aria-label="Message" placeholder="Message JARVIS…"></textarea><button class="primary" id="administratorSend" type="submit">Send</button></div>
 <div id="runActions" hidden><button id="stopRun" type="button">Stop</button><span id="approval" hidden><button id="allow" type="button">Approve once</button><button id="deny" type="button">Deny</button></span></div></form></div></section>
 </div>
     <aside id="agentsRail" aria-label="Agents sidebar">
