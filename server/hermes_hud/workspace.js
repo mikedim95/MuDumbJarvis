@@ -66,6 +66,7 @@ function query(thread) {
 function beginConversation() {
   ++state.version;
   ++pollVersion;
+  el('chatModelControl').inert = true;
   notice('');
   el('workspace').hidden = false;
   el('projectConversations').hidden = !scope();
@@ -164,6 +165,7 @@ async function openChat(project = null, requested, title = '') {
   renderModelControl();
   await threads(version, state.thread);
   if (!sameView(version)) return;
+  el('chatModelControl').inert = false;
   refreshModels();
   localStorage.setItem('jarvis-hermes-view', project?.id || 'general');
   localStorage.setItem('jarvis-hermes-thread:' + scope(), state.thread);
@@ -345,6 +347,7 @@ function renderModelStatus(model, status) {
   el(model + 'ModelState').textContent = detail;
 }
 async function refreshModels() {
+  if (el('chatModelControl').inert) return;
   const probe = ++modelProbe;
   const connection = el('ollamaModel').checked ? '?connect_ollama=true' : '';
   try {
@@ -361,6 +364,7 @@ async function refreshModels() {
   }
 }
 el('chatModelControl').onchange = e => {
+  if (el('chatModelControl').inert) return;
   localStorage.setItem(key('inference'), e.target.value);
   refreshModels();
 };
